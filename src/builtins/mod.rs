@@ -133,6 +133,8 @@ pub static TABLE: &[Builtin] = &[
     subr("RESET-SYSTEM", crate::debug::reset_system),
     subr("SET-STACK-MARK", crate::debug::set_stack_mark),
     subr("DRIBBLE", io_::dribble),
+    subr("SAVE", crate::image::save),
+    subr("RESTORE", crate::image::restore),
     subr("PEEK", crate::debug::no_memory_access),
     subr("POKE", crate::debug::no_memory_access),
     subr("ADDRESS-OF", crate::debug::no_memory_access),

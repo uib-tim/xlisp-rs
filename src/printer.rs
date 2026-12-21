@@ -453,32 +453,6 @@ fn strip_zeros(s: &str) -> &str {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn flonums_like_c() {
-        for (f, s) in [
-            (1.0, "1.0"),
-            (1.5, "1.5"),
-            (100.0, "100.0"),
-            (0.1, "0.1"),
-            (123456.0, "123456.0"),
-            (1234567.0, "1.23457e+06"),
-            (1e10, "1e+10"),
-            (0.0001, "0.0001"),
-            (0.00001, "1e-05"),
-            (-2.5, "-2.5"),
-            (1.0 / 3.0, "0.333333"),
-            (0.0, "0.0"),
-            (f64::INFINITY, "+INF"),
-        ] {
-            assert_eq!(fmt_flonum(f), s, "{f}");
-        }
-    }
-}
-
 // --- PPRINT (C xlpp.c) ---
 
 /// State of C `xpp`: remaining print level and length, output column
@@ -583,4 +557,30 @@ pub fn pprint(it: &mut Interp, args: &[Value]) -> LResult {
     p.out.push(b'\n');
     it.put(s, &p.out);
     Ok(it.set_values(Vec::new()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flonums_like_c() {
+        for (f, s) in [
+            (1.0, "1.0"),
+            (1.5, "1.5"),
+            (100.0, "100.0"),
+            (0.1, "0.1"),
+            (123456.0, "123456.0"),
+            (1234567.0, "1.23457e+06"),
+            (1e10, "1e+10"),
+            (0.0001, "0.0001"),
+            (0.00001, "1e-05"),
+            (-2.5, "-2.5"),
+            (1.0 / 3.0, "0.333333"),
+            (0.0, "0.0"),
+            (f64::INFINITY, "+INF"),
+        ] {
+            assert_eq!(fmt_flonum(f), s, "{f}");
+        }
+    }
 }

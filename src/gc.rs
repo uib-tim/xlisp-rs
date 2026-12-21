@@ -13,8 +13,8 @@
 //! lexical/dynamic environments and the CATCH tags.
 //! Run the tests with `XLISP_GC_STRESS=1` to collect at every safe point.
 
-use crate::interp::{Ctx, Interp};
 use crate::builtins::{Args, fixnum_arg, nargs};
+use crate::interp::{Ctx, Interp};
 use crate::value::{LResult, Obj, Value, index};
 
 /// Collect after at least this many allocations.

@@ -150,6 +150,8 @@ pub struct Interp {
     pub alloc_nodes: i64,
     /// C `tfp`: the DRIBBLE transcript, a copy of console input and output.
     pub transcript: Option<std::fs::File>,
+    /// A workspace read by RESTORE, installed when the exit reaches the top level.
+    pub pending_image: Option<crate::image::Image>,
     /// C `xldebug`: break loop nesting.
     pub debug_level: usize,
     /// `-b`: an error that would enter a break loop ends the program (C `batchmode`).
@@ -190,6 +192,7 @@ impl Interp {
             trace_indent: 0,
             read_pw: false,
             debug_level: 0,
+            pending_image: None,
             transcript: None,
             gc_count: 0,
             alloc_nodes: 2000,
@@ -210,9 +213,20 @@ impl Interp {
         it.init_objects();
         it.init_random();
         crate::os::init_clock();
-        let tps = it.enter("INTERNAL-TIME-UNITS-PER-SECOND");
-        it.set_special(tps, Value::Fixnum(crate::os::TICKS_PER_SECOND));
-        it.symbol_mut(tps).unwrap().constant = true;
+        // C `xlinit`: other constants.
+        let version = it.cons(Value::Fixnum(3), Value::Fixnum(5));
+        for (name, v) in [
+            (
+                "INTERNAL-TIME-UNITS-PER-SECOND",
+                Value::Fixnum(crate::os::TICKS_PER_SECOND),
+            ),
+            ("PI", Value::Flonum(std::f64::consts::PI)),
+            ("VERSION", version),
+        ] {
+            let sym = it.enter(name);
+            it.set_special(sym, v);
+            it.symbol_mut(sym).unwrap().constant = true;
+        }
         it
     }
 

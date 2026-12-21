@@ -16,8 +16,15 @@ use crate::value::{LResult, Unwind, Value, error, fail};
 /// argument list of a special form (unevaluated).
 #[derive(Clone, Copy)]
 pub enum Frame {
-    Args { fun: Value, base: usize, argc: usize },
-    List { fun: Value, args: Value },
+    Args {
+        fun: Value,
+        base: usize,
+        argc: usize,
+    },
+    List {
+        fun: Value,
+        args: Value,
+    },
 }
 
 impl Interp {
@@ -83,7 +90,11 @@ impl Interp {
         }
         self.debug_level += 1;
         let r = loop {
+            // C: "PKG 1> " in a break loop, "PKG> " at the top level.
             let mut prompt = self.package_prompt();
+            if !prompt.is_empty() {
+                prompt.push(b' ');
+            }
             prompt.extend_from_slice(format!("{}> ", self.debug_level).as_bytes());
             let dbg = self.std_stream("*DEBUG-IO*");
             self.put(dbg, &prompt);
@@ -138,9 +149,7 @@ impl Interp {
         let s = self.std_stream("*ERROR-OUTPUT*");
         for f in frames.into_iter().take(n) {
             let (fun, args) = match f {
-                Frame::Args { fun, base, argc } => {
-                    (fun, self.stack[base..base + argc].to_vec())
-                }
+                Frame::Args { fun, base, argc } => (fun, self.stack[base..base + argc].to_vec()),
                 Frame::List { fun, args } => (fun, self.list_items(args)),
             };
             let mut out = b"Function: ".to_vec();

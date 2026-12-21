@@ -1,4 +1,5 @@
-//! Startup: `init.lsp` loads from `XLPATH`, or from the copy embedded in the binary.
+//! Startup: `init.lsp` loads from `XLPATH`, or from the copy embedded in the
+//! binary. Also the top level: break loop, SAVE/RESTORE.
 
 use std::io::Write;
 use std::path::Path;
@@ -6,8 +7,13 @@ use std::process::{Command, Stdio};
 
 /// Run xlisp with `input` on stdin; returns stdout + stderr.
 fn run(xlpath: Option<&Path>, input: &str) -> String {
+    run_args(xlpath, &[], input)
+}
+
+fn run_args(xlpath: Option<&Path>, args: &[&str], input: &str) -> String {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_xlisp"));
-    cmd.env_remove("XLPATH")
+    cmd.args(args)
+        .env_remove("XLPATH")
         .current_dir(std::env::temp_dir())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -63,4 +69,50 @@ fn errors_go_on_to_the_next_form() {
     let out = run(None, "(car 1)\n(+ 1 2)\n");
     assert!(out.contains("error: bad argument type - 1\n"), "{out}");
     assert!(out.contains("3\n"), "{out}");
+}
+
+#[test]
+fn break_loop() {
+    let out = run(
+        None,
+        "(defun f (x) (car x))\n(f 5)\nx\n(baktrace 2)\n(continue)\n(clean-up)\n\
+         (cerror \"go on\" \"bad ~a\" 7)\n(continue)\n(+ 1 2)\n",
+    );
+    for want in [
+        "error: bad argument type - 5\n1> 5\n",
+        "Function: #<Subr-CAR: ",
+        "Arguments:\n  5\n",
+        "error: this error can't be continued\n",
+        "[ back to previous break level ]\n",
+        "error: bad 7\nif continued: go on\n1> [ continue from break loop ]\n",
+        "3\n",
+    ] {
+        assert!(out.contains(want), "missing {want:?} in:\n{out}");
+    }
+}
+
+#[test]
+fn batch_mode_stops_on_error() {
+    let out = run_args(None, &["-b"], "(car 1)\n(print 'after)\n");
+    assert!(out.contains("error: uncaught error"), "{out}");
+    assert!(!out.contains("after"), "{out}");
+}
+
+#[test]
+fn save_and_restore() {
+    let file = std::env::temp_dir().join(format!("xlisp-test-{}", std::process::id()));
+    let name = file.to_string_lossy().replace('\\', "/");
+    let out = run_args(
+        None,
+        &["-w"],
+        &format!(
+            "(defun sq (x &optional (y 2)) (* x y))\n(setq big (expt 2 100) r 2/3)\n\
+             (save \"{name}\")\n(setq zz 1)\n(restore \"{name}\")\n(list (sq 3) big r (boundp 'zz))\n"
+        ),
+    );
+    let _ = std::fs::remove_file(format!("{name}.wks"));
+    assert!(
+        out.contains("(6 1267650600228229401496703205376 2/3 nil)"),
+        "{out}"
+    );
 }

@@ -411,7 +411,7 @@ impl Interp {
         Ok((self.car(arg), default, svar))
     }
 
-    fn parse_lambda_list(&mut self, mut fargs: Value) -> LResult<Params> {
+    pub(crate) fn parse_lambda_list(&mut self, mut fargs: Value) -> LResult<Params> {
         let mut p = Params::default();
         while let Some(arg) = self.plain_param(fargs) {
             if !self.is_symbol(arg) {
@@ -1324,6 +1324,24 @@ mod tests {
                  (read-preserving-whitespace s) (read-char s) (input-stream-p s) \
                  (close s) (open-stream-p s) (file-position *terminal-io*)"),
             "NIL AB #\\Space T T NIL NIL"
+        );
+    }
+
+    #[test]
+    fn hooks_and_pprint() {
+        assert_eq!(
+            run(
+                "(defun eh (f e) (setq seen (cons f seen)) (evalhook f #'eh nil e)) \
+                 (setq seen nil) (evalhook '(+ 1 (* 2 3)) #'eh nil) (reverse seen) \
+                 (defun ah (f a) (setq seen (cons a seen)) (apply f a)) \
+                 (setq seen nil) (let ((*applyhook* #'ah)) (+ 1 (* 2 3))) seen \
+                 (applyhook #'+ '(1 2) nil nil) \
+                 (progn (setq s (make-string-output-stream)) nil) \
+                 (pprint '(defun f (x) (if (zerop x) 0 (+ x (f (- x 1)))) (list x x x x)) s) \
+                 (get-output-stream-string s)"
+            ),
+            "EH NIL 7 (1 (* 2 3) 2 3) AH NIL 7 ((1 6) (2 3)) 3 NIL NIL \
+             \"(DEFUN F\n       (X)\n       (IF (ZEROP X) 0 (+ X (F (- X 1))))\n       (LIST X X X X))\n\""
         );
     }
 
