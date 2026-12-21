@@ -5,7 +5,9 @@
 //! console unless stdout is redirected, and `*STANDARD-INPUT*` is the console
 //! unless stdin is redirected.
 
+use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::rc::Rc;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, IsTerminal, Read, Seek, SeekFrom, Write};
 use std::path::Path;
@@ -50,6 +52,58 @@ impl Input {
     fn flush(&mut self) {
         self.back.clear();
         self.pos = self.line.len();
+    }
+}
+
+/// Console input with line editing and history (rustyline), used when stdin
+/// is a terminal. The prompt is the partial line already written to the
+/// console (`Interp::console_line`), which rustyline redraws in place.
+pub struct LineEditor {
+    ed: rustyline::DefaultEditor,
+    prompt: Rc<RefCell<Vec<u8>>>,
+    buf: Vec<u8>,
+    pos: usize,
+}
+
+impl LineEditor {
+    pub fn new(prompt: Rc<RefCell<Vec<u8>>>) -> Option<Self> {
+        let ed = rustyline::DefaultEditor::new().ok()?;
+        Some(LineEditor { ed, prompt, buf: Vec::new(), pos: 0 })
+    }
+}
+
+impl Read for LineEditor {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        let n = self.fill_buf()?.len().min(out.len());
+        out[..n].copy_from_slice(&self.buf[self.pos..self.pos + n]);
+        self.consume(n);
+        Ok(n)
+    }
+}
+
+impl BufRead for LineEditor {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        if self.pos == self.buf.len() {
+            let prompt = String::from_utf8_lossy(&self.prompt.borrow()).into_owned();
+            self.buf = match self.ed.readline(&prompt) {
+                Ok(line) => {
+                    if !line.trim().is_empty() {
+                        let _ = self.ed.add_history_entry(line.as_str());
+                    }
+                    format!("{line}\n").into_bytes()
+                }
+                // ponytail: Ctrl-C gives an empty line; C's console handler is not emulated.
+                Err(rustyline::error::ReadlineError::Interrupted) => b"\n".to_vec(),
+                Err(_) => Vec::new(), // end of input
+            };
+            self.pos = 0;
+            self.prompt.borrow_mut().clear();
+        }
+        Ok(&self.buf[self.pos..])
+    }
+
+    fn consume(&mut self, n: usize) {
+        self.pos += n;
     }
 }
 
@@ -370,6 +424,12 @@ impl Interp {
                 }
                 let _ = io::stdout().flush();
                 let _ = io::stderr().write_all(&out);
+                // The partial line is the prompt for line editing.
+                let mut line = self.console_line.borrow_mut();
+                match out.iter().rposition(|&c| c == b'\n') {
+                    Some(i) => *line = out[i + 1..].to_vec(),
+                    None => line.extend_from_slice(&out),
+                }
                 if let Some(t) = &mut self.transcript {
                     let _ = t.write_all(&out);
                 }

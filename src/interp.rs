@@ -130,6 +130,8 @@ pub struct Interp {
     pub stdin_tty: bool,
     /// Console output column (C `lposition`).
     pub console_col: usize,
+    /// Console output since the last newline: the prompt for line editing.
+    pub console_line: std::rc::Rc<std::cell::RefCell<Vec<u8>>>,
     /// C `xlresults`: the values of the last evaluation when it produced
     /// other than exactly one (VALUES, FLOOR, ...); `None` means a single
     /// value, the one returned. Reset by every atom and every subr that is
@@ -158,6 +160,15 @@ pub struct Interp {
 
 impl Interp {
     pub fn new() -> Self {
+        let console_line = std::rc::Rc::default();
+        let stdin_tty = io::stdin().is_terminal();
+        let editor = stdin_tty
+            .then(|| crate::io::LineEditor::new(std::rc::Rc::clone(&console_line)))
+            .flatten();
+        let stdin = match editor {
+            Some(ed) => Input::new(ed),
+            None => Input::new(io::stdin().lock()),
+        };
         let mut it = Interp {
             heap: Heap::default(),
             packages: Vec::new(),
@@ -186,9 +197,10 @@ impl Interp {
             frames: Vec::new(),
             gc_threshold: crate::gc::MIN_THRESHOLD,
             gc_stress: std::env::var_os("XLISP_GC_STRESS").is_some(),
-            stdin: Input::new(io::stdin().lock()),
-            stdin_tty: io::stdin().is_terminal(),
+            stdin,
+            stdin_tty,
             console_col: 0,
+            console_line,
         };
         it.init_packages();
         it.init_symbols();
