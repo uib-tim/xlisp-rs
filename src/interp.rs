@@ -111,6 +111,11 @@ pub struct Interp {
     pub stdin_tty: bool,
     /// Console output column (C `lposition`).
     pub console_col: usize,
+    /// C `xlresults`: the values of the last evaluation when it produced
+    /// other than exactly one (VALUES, FLOOR, ...); `None` means a single
+    /// value, the one returned. Reset by every atom and every subr that is
+    /// not marked `mv` in the builtin table.
+    pub results: Option<Vec<Value>>,
 }
 
 impl Interp {
@@ -129,6 +134,7 @@ impl Interp {
             contexts: Vec::new(),
             next_id: 0,
             depth: 0,
+            results: None,
             gc_threshold: crate::gc::MIN_THRESHOLD,
             gc_stress: std::env::var_os("XLISP_GC_STRESS").is_some(),
             stdin: Input::new(io::stdin().lock()),
@@ -288,6 +294,19 @@ impl Interp {
             contexts: 0,
         });
         self.depth = 0;
+        self.results = None;
+    }
+
+    /// All values of an evaluation that returned `v`.
+    pub fn values_of(&self, v: Value) -> Vec<Value> {
+        self.results.clone().unwrap_or_else(|| vec![v])
+    }
+
+    /// Return several values (C `xvalues`): the first one, or NIL.
+    pub fn set_values(&mut self, vals: Vec<Value>) -> Value {
+        let first = vals.first().copied().unwrap_or(Value::Nil);
+        self.results = if vals.len() == 1 { None } else { Some(vals) };
+        first
     }
 
     /// C `xlunbind`: undo dynamic bindings made since `old`.

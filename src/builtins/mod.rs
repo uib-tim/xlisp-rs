@@ -29,12 +29,23 @@ pub struct Builtin {
     /// NIL-named entries (the read macros) are not installed in a symbol.
     pub name: Option<&'static str>,
     pub kind: Kind,
+    /// C `SM`/`FM`: may return multiple values, so the evaluator leaves
+    /// `Interp::results` as the function set it.
+    pub mv: bool,
+}
+
+impl Builtin {
+    const fn mv(mut self) -> Self {
+        self.mv = true;
+        self
+    }
 }
 
 const fn subr(name: &'static str, f: SubrFn) -> Builtin {
     Builtin {
         name: Some(name),
         kind: Kind::Subr(f),
+        mv: false,
     }
 }
 
@@ -42,6 +53,7 @@ const fn fsubr(name: &'static str, f: FSubrFn) -> Builtin {
     Builtin {
         name: Some(name),
         kind: Kind::FSubr(f),
+        mv: false,
     }
 }
 
@@ -49,6 +61,7 @@ const fn read_macro(f: SubrFn) -> Builtin {
     Builtin {
         name: None,
         kind: Kind::Subr(f),
+        mv: false,
     }
 }
 
@@ -98,46 +111,50 @@ pub static TABLE: &[Builtin] = &[
     fsubr("DEFVAR", c::defvar),
     fsubr("DEFPARAMETER", c::defparameter),
     fsubr("DEFCONSTANT", c::defconstant),
-    fsubr("COND", c::cond),
-    fsubr("CASE", c::case),
-    fsubr("AND", c::and),
-    fsubr("OR", c::or),
-    fsubr("IF", c::if_),
-    fsubr("WHEN", c::when),
-    fsubr("UNLESS", c::unless),
-    fsubr("LET", c::let_par),
-    fsubr("LET*", c::let_seq),
-    fsubr("FLET", c::flet),
-    fsubr("LABELS", c::labels),
-    fsubr("MACROLET", c::macrolet),
-    fsubr("PROGV", c::progv),
-    fsubr("PROG", c::prog),
-    fsubr("PROG*", c::prog_star),
-    fsubr("PROGN", c::progn),
+    fsubr("COND", c::cond).mv(),
+    fsubr("CASE", c::case).mv(),
+    fsubr("AND", c::and).mv(),
+    fsubr("OR", c::or).mv(),
+    fsubr("IF", c::if_).mv(),
+    fsubr("WHEN", c::when).mv(),
+    fsubr("UNLESS", c::unless).mv(),
+    fsubr("LET", c::let_par).mv(),
+    fsubr("LET*", c::let_seq).mv(),
+    fsubr("FLET", c::flet).mv(),
+    fsubr("LABELS", c::labels).mv(),
+    fsubr("MACROLET", c::macrolet).mv(),
+    fsubr("PROGV", c::progv).mv(),
+    fsubr("PROG", c::prog).mv(),
+    fsubr("PROG*", c::prog_star).mv(),
+    fsubr("PROGN", c::progn).mv(),
     fsubr("PROG1", c::prog1),
     fsubr("PROG2", c::prog2),
-    fsubr("BLOCK", c::block),
+    fsubr("BLOCK", c::block).mv(),
     fsubr("RETURN", c::return_),
     fsubr("RETURN-FROM", c::return_from),
     fsubr("TAGBODY", c::tagbody),
     fsubr("GO", c::go),
-    fsubr("LOOP", c::loop_),
-    fsubr("DO", c::do_par),
-    fsubr("DO*", c::do_seq),
-    fsubr("DOLIST", c::dolist),
-    fsubr("DOTIMES", c::dotimes),
-    fsubr("CATCH", c::catch),
+    fsubr("LOOP", c::loop_).mv(),
+    fsubr("DO", c::do_par).mv(),
+    fsubr("DO*", c::do_seq).mv(),
+    fsubr("DOLIST", c::dolist).mv(),
+    fsubr("DOTIMES", c::dotimes).mv(),
+    fsubr("CATCH", c::catch).mv(),
     fsubr("THROW", c::throw),
-    fsubr("UNWIND-PROTECT", c::unwind_protect),
+    fsubr("UNWIND-PROTECT", c::unwind_protect).mv(),
+    subr("VALUES", c::values).mv(),
+    fsubr("MULTIPLE-VALUE-CALL", c::multiple_value_call).mv(),
+    fsubr("MULTIPLE-VALUE-PROG1", c::multiple_value_prog1).mv(),
+    fsubr("NTH-VALUE", c::nth_value),
     fsubr("ERRSET", c::errset),
     fsubr("IN-PACKAGE", sym::in_package),
     // evaluation
-    subr("EVAL", eval),
-    subr("APPLY", apply),
-    subr("FUNCALL", funcall),
+    subr("EVAL", eval).mv(),
+    subr("APPLY", apply).mv(),
+    subr("FUNCALL", funcall).mv(),
     subr("IDENTITY", identity),
-    subr("MACROEXPAND", macroexpand),
-    subr("MACROEXPAND-1", macroexpand_1),
+    subr("MACROEXPAND", macroexpand).mv(),
+    subr("MACROEXPAND-1", macroexpand_1).mv(),
     subr("GET-LAMBDA-EXPRESSION", get_lambda_expression),
     subr("ERROR", error_),
     subr("GC", gc),
@@ -159,7 +176,7 @@ pub static TABLE: &[Builtin] = &[
     subr("MARK-AS-SPECIAL", sym::mark_as_special),
     subr("GENSYM", sym::gensym),
     subr("MAKE-SYMBOL", sym::make_symbol),
-    subr("INTERN", sym::intern),
+    subr("INTERN", sym::intern).mv(),
     subr("GET", sym::get),
     subr("PUTPROP", sym::putprop),
     subr("REMPROP", sym::remprop),
@@ -255,10 +272,10 @@ pub static TABLE: &[Builtin] = &[
     subr("MAX", n::max),
     subr("ABS", n::abs),
     subr("GCD", n::gcd),
-    subr("TRUNCATE", n::truncate),
-    subr("FLOOR", n::floor),
-    subr("CEILING", n::ceiling),
-    subr("ROUND", n::round),
+    subr("TRUNCATE", n::truncate).mv(),
+    subr("FLOOR", n::floor).mv(),
+    subr("CEILING", n::ceiling).mv(),
+    subr("ROUND", n::round).mv(),
     subr("LCM", n::lcm),
     subr("RATIONAL", n::rational),
     subr("PHASE", n::phase),
@@ -569,12 +586,16 @@ fn identity(_: &mut Interp, args: &[Value]) -> LResult {
 
 fn macroexpand(it: &mut Interp, args: &[Value]) -> LResult {
     let form = one(args)?;
-    it.macroexpand(form)
+    let val = it.macroexpand(form)?;
+    let expanded = bool_val(it, val != form);
+    Ok(it.set_values(vec![val, expanded]))
 }
 
 fn macroexpand_1(it: &mut Interp, args: &[Value]) -> LResult {
     let form = one(args)?;
-    Ok(it.macroexpand_1(form)?.unwrap_or(form))
+    let val = it.macroexpand_1(form)?;
+    let expanded = bool_val(it, val.is_some());
+    Ok(it.set_values(vec![val.unwrap_or(form), expanded]))
 }
 
 /// C `xgetlambda`: `(LAMBDA args . body)` or `(MACRO args . body)`; NIL for non-closures.

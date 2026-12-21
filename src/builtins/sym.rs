@@ -2,6 +2,7 @@
 
 use super::{Args, bad, bool_val, one, string_arg, symbol_arg, two};
 use crate::interp::Interp;
+use crate::symbol::Found;
 use crate::value::{LResult, Obj, Value, error};
 
 impl Interp {
@@ -234,7 +235,15 @@ pub fn intern(it: &mut Interp, args: &[Value]) -> LResult {
         None => it.package_arg(it.current_package_value())?,
     };
     a.done()?;
-    Ok(it.intern(&name, pack))
+    // C `xintern`: second value :INTERNAL, :EXTERNAL, :INHERITED or NIL.
+    let status = match it.find_symbol(&name, pack) {
+        Found::Internal(_) => it.enter(":INTERNAL"),
+        Found::External(_) => it.enter(":EXTERNAL"),
+        Found::Inherited(_) => it.enter(":INHERITED"),
+        Found::Missing => Value::Nil,
+    };
+    let sym = it.intern(&name, pack);
+    Ok(it.set_values(vec![sym, status]))
 }
 
 pub fn get(it: &mut Interp, args: &[Value]) -> LResult {

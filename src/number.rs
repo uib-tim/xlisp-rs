@@ -705,11 +705,11 @@ fn nargs2(args: &[Value]) -> LResult<()> {
     two(args).map(|_| ())
 }
 
-/// TRUNCATE, FLOOR, CEILING, ROUND. ponytail: the remainder (second value)
-/// is dropped until multiple values exist.
+/// TRUNCATE, FLOOR, CEILING, ROUND: quotient and remainder.
 fn idiv_subr(it: &mut Interp, args: &[Value], w: Round) -> LResult {
-    let (n, _r) = idiv_args(it, args, w)?;
-    Ok(it.mk(n))
+    let (n, r) = idiv_args(it, args, w)?;
+    let vals = vec![it.mk(n), it.mk(r)];
+    Ok(it.set_values(vals))
 }
 
 pub fn truncate(it: &mut Interp, args: &[Value]) -> LResult {

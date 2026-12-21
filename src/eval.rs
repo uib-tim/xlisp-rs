@@ -23,8 +23,14 @@ impl Interp {
     pub fn eval(&mut self, form: Value) -> LResult {
         match self.heap.get(form) {
             Some(Obj::Cons(..)) => self.eval_form(form),
-            Some(Obj::Symbol(_)) => self.get_var(form),
-            _ => Ok(form),
+            Some(Obj::Symbol(_)) => {
+                self.results = None;
+                self.get_var(form)
+            }
+            _ => {
+                self.results = None;
+                Ok(form)
+            }
         }
     }
 
@@ -80,13 +86,25 @@ impl Interp {
         // The function cell could be redefined while the arguments are evaluated.
         self.stack.push(fun);
         match self.heap.get(fun) {
-            Some(Obj::Subr(id)) => match TABLE[*id as usize].kind {
-                Kind::FSubr(f) => f(self, args),
-                Kind::Subr(f) => {
-                    let argv = self.eval_args(args)?;
-                    f(self, &argv)
+            Some(Obj::Subr(id)) => {
+                let b = &TABLE[*id as usize];
+                let r = match b.kind {
+                    Kind::FSubr(f) => {
+                        // C: forms like PROGN start with one NIL result.
+                        self.results = None;
+                        f(self, args)
+                    }
+                    Kind::Subr(f) => {
+                        let argv = self.eval_args(args)?;
+                        f(self, &argv)
+                    }
+                };
+                // C: a non-local exit (RETURN, THROW) keeps the values it carries.
+                if !b.mv && r.is_ok() {
+                    self.results = None;
                 }
-            },
+                r
+            }
             Some(Obj::Closure(c)) if c.is_macro => {
                 let items = self.list_items(args);
                 let expansion = self.call_closure(fun, &items)?;
@@ -129,12 +147,16 @@ impl Interp {
             fun
         };
         match self.heap.get(fun) {
-            Some(Obj::Subr(id)) => match TABLE[*id as usize].kind {
+            Some(&Obj::Subr(id)) => match TABLE[id as usize].kind {
                 Kind::Subr(f) => {
+                    let id = id as usize;
                     let sp = self.stack.len();
                     self.stack.push(fun);
                     let r = f(self, args);
                     self.stack.truncate(sp);
+                    if !TABLE[id].mv && r.is_ok() {
+                        self.results = None;
+                    }
                     r
                 }
                 Kind::FSubr(_) => error("bad function", fun),
@@ -155,6 +177,7 @@ impl Interp {
             it.env = it.cons(Value::Nil, env);
             it.fenv = fenv;
             it.bind_args(&params, args)?;
+            it.results = None;
             if name.is_nil() {
                 it.eval_body(body)
             } else {
@@ -1012,6 +1035,20 @@ mod tests {
                  (let ((*print-base* 16)) (format nil \"~a ~x\" 255 (expt 2 70)))"
             ),
             "9999999999800000000001 0 -3/2 5/3 #C(1 2) -1 #C(0.0 2.0) 5.0 -3 4 6 T (1/2 #C(1.5 2.0)) \"FF 400000000000000000\""
+        );
+    }
+
+    #[test]
+    fn multiple_values() {
+        assert_eq!(
+            run("(defun f () (values 1 2)) (defun l (&rest x) x) \
+                 (multiple-value-call #'l (f) (values) (floor -5 2)) \
+                 (multiple-value-call #'l (block b (return-from b (f)))) \
+                 (multiple-value-call #'l (unwind-protect (f) (values 3 4))) \
+                 (multiple-value-call #'l (or (f) 3) (progn) (list (f))) \
+                 (multiple-value-call #'l (multiple-value-prog1 (f) (values 5 6))) \
+                 (nth-value 1 (f)) (multiple-value-call #'l (catch 'x (throw 'x (f))))"),
+            "F L (1 2 -3 1) (1 2) (1 2) (1 NIL (1)) (1 2) 2 (1 2)"
         );
     }
 

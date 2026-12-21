@@ -32,7 +32,10 @@ fn run(xlpath: Option<&Path>, input: &str) -> String {
 }
 
 fn check(xlpath: Option<&Path>) {
-    let out = run(xlpath, "(strcat \"ab\" \"cd\")\n(car *features*)\n");
+    let out = run(
+        xlpath,
+        "(strcat \"ab\" \"cd\")\n(car (member :math *features*))\n",
+    );
     assert!(
         out.contains("Initialization file (init.lsp) loaded."),
         "{out}"
