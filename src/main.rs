@@ -78,7 +78,7 @@ fn run() -> i32 {
     };
     let mut it = Interp::new();
     if it.stdin_tty {
-        eprintln!("XLISP-PLUS version  {}", env!("CARGO_PKG_VERSION"));
+        eprintln!("XLISP-PLUS version {}", env!("CARGO_PKG_VERSION"));
     }
     let line: Vec<Value> = args.iter().map(|a| it.make_string(a.as_bytes())).collect();
     let line = it.list(&line);
