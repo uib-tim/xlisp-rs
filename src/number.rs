@@ -5,7 +5,6 @@
 //! become fixnums, ratios with denominator 1 become integers, and a rational
 //! complex with imaginary part 0 becomes its real part (C `newcomplex`).
 
-use std::cell::Cell;
 use std::cmp::Ordering;
 use std::f64::consts::PI;
 
@@ -985,32 +984,103 @@ pub fn phase(it: &mut Interp, args: &[Value]) -> LResult {
     }))
 }
 
-thread_local! {
-    static RANDOM_STATE: Cell<u64> = const { Cell::new(0x2545_F491_4F6C_DD1D) };
+/// C `osrand`: Park-Miller "minimal standard" generator (Dr. Dobbs, Nov. 1985).
+fn osrand(mut seed: i64) -> i64 {
+    if seed == 0 {
+        seed = 1;
+    }
+    let k1 = seed / 127773;
+    seed = 16807 * (seed - k1 * 127773) - k1 * 2836;
+    if seed < 0 {
+        seed += 2147483647;
+    }
+    seed
 }
 
-/// `(random n)`. ponytail: xorshift generator, no `*random-state*` objects yet.
-pub fn random(_: &mut Interp, args: &[Value]) -> LResult {
+impl Interp {
+    /// C `newrandom`: `#S(RANDOM-STATE DATA seed)`.
+    pub fn new_random_state(&mut self, seed: i64) -> Value {
+        let ty = self.enter("RANDOM-STATE");
+        self.heap.alloc(Obj::Struct(vec![ty, Value::Fixnum(seed)]))
+    }
+
+    /// The seed of a random state, or a type error.
+    fn random_seed(&self, state: Value) -> LResult<i64> {
+        let ty = self.find_symbol(b"RANDOM-STATE", self.xlisp_pack).symbol();
+        match self.heap.get(state) {
+            Some(Obj::Struct(items)) if Some(items[0]) == ty && items.len() > 1 => match items[1] {
+                Value::Fixnum(n) => Ok(n),
+                _ => bad(state),
+            },
+            _ => bad(state),
+        }
+    }
+
+    /// C `xlinit` part: `*RANDOM-STATE*` seeded with 1, and the slot names of
+    /// RANDOM-STATE so it prints and reads as `#S(RANDOM-STATE DATA n)`.
+    pub(crate) fn init_random(&mut self) {
+        let ty = self.enter("RANDOM-STATE");
+        let data = self.enter("DATA");
+        let slot = self.list(&[data, Value::Nil]);
+        let slots = self.list(&[slot]);
+        self.put_prop(ty, slots, self.s.sslots);
+        let state = self.new_random_state(1);
+        let sym = self.enter("*RANDOM-STATE*");
+        self.set_special(sym, state);
+    }
+}
+
+/// `(random n [state])`.
+pub fn random(it: &mut Interp, args: &[Value]) -> LResult {
     let mut a = Args::new(args);
     let n = a.next()?;
-    let _state = a.opt();
-    a.done()?;
-    let r = RANDOM_STATE.with(|s| {
-        let mut x = s.get();
-        x ^= x << 13;
-        x ^= x >> 7;
-        x ^= x << 17;
-        s.set(x);
-        x
-    });
     match n {
-        Value::Fixnum(m) if m > 0 => Ok(Value::Fixnum((r % m as u64) as i64)),
-        Value::Flonum(f) if f > 0.0 => {
-            Ok(Value::Flonum((r >> 11) as f64 / (1u64 << 53) as f64 * f))
-        }
-        Value::Fixnum(_) | Value::Flonum(_) => error("range error", n),
-        _ => bad(n),
+        Value::Fixnum(m) if m <= 0 => return error("range error", n),
+        Value::Flonum(f) if f <= 0.0 => return error("range error", n),
+        Value::Fixnum(_) | Value::Flonum(_) => {}
+        _ => return bad(n),
     }
+    let state = match a.opt() {
+        Some(s) => s,
+        None => {
+            let sym = it.enter("*RANDOM-STATE*");
+            it.value(sym)
+        }
+    };
+    a.done()?;
+    let r = osrand(it.random_seed(state)?);
+    if let Some(Obj::Struct(items)) = it.heap.get_mut(state) {
+        items[1] = Value::Fixnum(r);
+    }
+    Ok(match n {
+        Value::Fixnum(m) => Value::Fixnum(r % m),
+        Value::Flonum(f) => Value::Flonum((r & 0xffffff) as f64 / 0x1000000 as f64 * f),
+        _ => unreachable!(),
+    })
+}
+
+/// `(make-random-state [state | t | nil])`, or `(make-random-state :data seed)`.
+pub fn make_random_state(it: &mut Interp, args: &[Value]) -> LResult {
+    let mut a = Args::new(args);
+    let state = match a.opt() {
+        Some(k) if k == it.enter(":DATA") => {
+            let seed = crate::builtins::fixnum_arg(a.next()?)?;
+            a.done()?;
+            return Ok(it.new_random_state(seed));
+        }
+        Some(t) if t == it.s.t => {
+            a.done()?;
+            return Ok(it.new_random_state(crate::os::real_ticks()));
+        }
+        Some(s) if !s.is_nil() => s,
+        _ => {
+            let sym = it.enter("*RANDOM-STATE*");
+            it.value(sym)
+        }
+    };
+    a.done()?;
+    let seed = it.random_seed(state)?;
+    Ok(it.new_random_state(seed))
 }
 
 // --- Logical functions (C xlbignum.c: on integers of any size) ---

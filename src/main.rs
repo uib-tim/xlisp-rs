@@ -9,6 +9,7 @@ mod interp;
 mod io;
 mod number;
 mod object;
+mod os;
 mod printer;
 mod reader;
 mod structs;
@@ -114,8 +115,10 @@ fn run() -> i32 {
 /// Report an error that reached the top level; true if there was one.
 fn toplevel_error<T>(it: &mut Interp, r: LResult<T>, batch: bool) -> bool {
     let Err(e) = r else { return false };
-    it.print_error(&e);
-    if batch {
+    if !matches!(e, Unwind::TopLevel) {
+        it.print_error(&e);
+    }
+    if batch && !matches!(e, Unwind::TopLevel) {
         // C `xlfatal("uncaught error")`.
         println!("error: uncaught error");
         use std::io::Write;

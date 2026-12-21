@@ -84,6 +84,8 @@ impl Interp {
             let (fargs, body) = (self.car(rest), self.cdr(rest));
             fun = self.make_closure(Value::Nil, false, fargs, body, self.env, self.fenv)?;
         }
+        // C: a call through a symbol on *TRACELIST* is traced (subrs and functions).
+        let traced = self.is_symbol(head) && self.is_traced(head);
         // The function cell could be redefined while the arguments are evaluated.
         self.stack.push(fun);
         match self.heap.get(fun) {
@@ -96,8 +98,19 @@ impl Interp {
                         f(self, args)
                     }
                     Kind::Subr(f) => {
+                        let mv = b.mv;
                         let argv = self.eval_args(args)?;
-                        f(self, &argv)
+                        if traced {
+                            self.trace_enter(head, &argv)?;
+                        }
+                        let r = f(self, &argv);
+                        if !mv && r.is_ok() {
+                            self.results = None;
+                        }
+                        return match r {
+                            Ok(v) if traced => self.trace_exit(head, v),
+                            r => r,
+                        };
                     }
                 };
                 // C: a non-local exit (RETURN, THROW) keeps the values it carries.
@@ -119,10 +132,86 @@ impl Interp {
             }
             Some(Obj::Closure(_)) => {
                 let argv = self.eval_args(args)?;
+                if traced {
+                    self.trace_enter(head, &argv)?;
+                    let v = self.call_closure(fun, &argv)?;
+                    return self.trace_exit(head, v);
+                }
                 self.call_closure(fun, &argv)
             }
             _ => error("bad function", fun),
         }
+    }
+
+    fn is_traced(&self, sym: Value) -> bool {
+        let mut l = self.value(self.s.tracelist);
+        while self.is_cons(l) {
+            if self.car(l) == sym {
+                return true;
+            }
+            l = self.cdr(l);
+        }
+        false
+    }
+
+    /// Write trace text to `*TRACE-OUTPUT*` with `*TRACELIST*` bound to NIL
+    /// (C `trcputstr`/`trcprin1` inside `doenter`/`doexit`).
+    fn trace_print(&mut self, head: &[u8], vals: &[Value], tail: &[u8]) -> LResult<()> {
+        let tl = self.s.tracelist;
+        let saved = self.value(tl);
+        self.set_value(tl, Value::Nil);
+        let mut text = head.to_vec();
+        let mut r = Ok(());
+        for (i, &v) in vals.iter().enumerate() {
+            if i > 0 {
+                text.push(b' ');
+            }
+            match self.print_to_vec(v, true) {
+                Ok(b) => text.extend_from_slice(&b),
+                Err(e) => {
+                    r = Err(e);
+                    break;
+                }
+            }
+        }
+        self.set_value(tl, saved);
+        r?;
+        text.extend_from_slice(tail);
+        let out = self.value(self.s.trace_output);
+        self.put(out, &text);
+        Ok(())
+    }
+
+    /// C `doenter`. `args` are rooted by the caller.
+    fn trace_enter(&mut self, sym: Value, args: &[Value]) -> LResult<()> {
+        let mut head = vec![b' '; self.trace_indent];
+        self.trace_indent += 1;
+        head.extend_from_slice(b"Entering: ");
+        head.extend_from_slice(self.symbol_name(sym));
+        head.extend_from_slice(b", Argument list: (");
+        self.trace_print(&head, args, b")\n")
+    }
+
+    /// C `doexit`: shows every value; keeps them as the result.
+    fn trace_exit(&mut self, sym: Value, v: Value) -> LResult {
+        self.trace_indent = self.trace_indent.saturating_sub(1);
+        let saved = self.results.clone();
+        let vals = self.values_of(v);
+        let sp = self.stack.len();
+        self.stack.extend_from_slice(&vals);
+        let mut head = vec![b' '; self.trace_indent];
+        head.extend_from_slice(b"Exiting: ");
+        head.extend_from_slice(self.symbol_name(sym));
+        head.extend_from_slice(match vals.len() {
+            0 => b", No values. ".as_slice(),
+            1 => b", Value: ",
+            _ => b", Values: ",
+        });
+        let r = self.trace_print(&head, &vals, b"\n");
+        self.stack.truncate(sp);
+        r?;
+        self.results = saved;
+        Ok(v)
     }
 
     /// Evaluate arguments, leaving them on the stack (rooted) and returning a copy.
@@ -703,6 +792,7 @@ pub fn unwind_values(u: &Unwind) -> Vec<Value> {
         Unwind::Throw { tag, val } => vec![*tag, *val],
         Unwind::Return { val, .. } => vec![*val],
         Unwind::Go { tag, .. } => vec![*tag],
+        Unwind::TopLevel => Vec::new(),
     }
 }
 
@@ -1139,6 +1229,19 @@ mod tests {
             ),
             "PT #S(PT X 1 Y 3) 5 (5 3 T NIL) #S(PT X 2 Y 3) T T T \
              \"twenty-one second XIV ab CD\" \"z y Q 0012\" \"Hello World 1St\""
+        );
+    }
+
+    #[test]
+    fn getf_psetf_random_generic() {
+        assert_eq!(
+            run(
+                "(setq pl (list :a 1)) (setf (getf pl :b) 2) (getf pl :b) (getf pl :c 0) \
+                 (setq a 1 b 2) (psetf a b b a) (list a b) (random 100) (random 100) \
+                 (random 1000 (make-random-state :data 7)) (generic '(1 . 2)) \
+                 (trace f) (untrace f) (errset (continue) nil)"
+            ),
+            "(:A 1) 2 2 0 2 NIL (2 1) 7 49 649 (1 . 2) (F) NIL NIL"
         );
     }
 

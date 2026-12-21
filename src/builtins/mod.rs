@@ -112,6 +112,18 @@ pub static TABLE: &[Builtin] = &[
     read_macro(crate::object::obprin1),
     subr("OBJECTP", crate::object::objectp),
     subr("TYPEP", typep),
+    subr("GETF", sym::getf),
+    fsubr("PSETF", c::psetf),
+    fsubr("TRACE", c::trace),
+    fsubr("UNTRACE", c::untrace),
+    fsubr("TIME", c::time).mv(),
+    subr("GET-INTERNAL-RUN-TIME", internal_run_time),
+    subr("GET-INTERNAL-REAL-TIME", internal_real_time),
+    subr("MAKE-RANDOM-STATE", n::make_random_state),
+    subr("TOP-LEVEL", c::top_level),
+    subr("CLEAN-UP", c::clean_up),
+    subr("CONTINUE", c::continue_),
+    subr("GENERIC", generic),
     fsubr("DEFSTRUCT", crate::structs::defstruct),
     subr("%STRUCT-TYPE-P", crate::structs::struct_type_p),
     subr("%MAKE-STRUCT", crate::structs::make_struct),
@@ -811,6 +823,35 @@ fn type_symbol(it: &mut Interp, v: Value) -> Value {
         },
     };
     it.enter(name)
+}
+
+fn internal_run_time(_: &mut Interp, args: &[Value]) -> LResult {
+    nargs(args, 0)?;
+    Ok(Value::Fixnum(crate::os::run_ticks()))
+}
+
+fn internal_real_time(_: &mut Interp, args: &[Value]) -> LResult {
+    nargs(args, 0)?;
+    Ok(Value::Fixnum(crate::os::real_ticks()))
+}
+
+/// C `xgeneric`: a cons copy, a vector of an object's cells, or a string copy.
+fn generic(it: &mut Interp, args: &[Value]) -> LResult {
+    let v = one(args)?;
+    let copy = match it.heap.get(v) {
+        None => return Ok(v), // fixnums, flonums, characters
+        Some(Obj::Cons(a, d)) => Obj::Cons(*a, *d),
+        Some(Obj::Str(s)) => Obj::Str(s.clone()),
+        Some(Obj::Vector(items) | Obj::Object(items) | Obj::Struct(items)) => {
+            Obj::Vector(items.clone())
+        }
+        Some(Obj::Complex(r, i)) => Obj::Vector(vec![*r, *i]),
+        Some(Obj::Symbol(s)) => Obj::Vector(vec![s.value, s.function, s.plist, s.package]),
+        Some(Obj::Ratio(_)) => return Ok(v),
+        // ponytail: C also exposes closure, package and bignum internals.
+        _ => return bad(v),
+    };
+    Ok(it.heap.alloc(copy))
 }
 
 /// `(typep value type)`.
