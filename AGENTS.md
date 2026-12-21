@@ -33,7 +33,8 @@ Keep one Rust module per C area so behaviour can be compared side by side:
 | `xlfio.c`, `xlio.c` | `io.rs`, `format.rs` | Streams, files, FORMAT |
 | `xlmath*.c`, `xlbignum.c` | `number.rs` | Fixnum, flonum, bignum, ratio, complex |
 | `xllist.c`, `xlseq.c`, `xlstr.c`, `xlbfun.c`, `xlsubr.c` | `builtins/*.rs` | Built-in functions |
-| `xlsym.c`, `xlinit.c`, `xlglob.c` | `symbol.rs`, `init.rs` | Symbols, packages, startup |
+| `xlsym.c` | `symbol.rs` | Symbols, packages |
+| `xlglob.c`, `xlinit.c` | `interp.rs` | `Interp` state, well-known symbols, startup |
 | `xlobj.c` | `object.rs` | Object system (Class, Object, `send`) |
 | `xlstruct.c` | `structs.rs` | DEFSTRUCT support |
 | `xlftab.c` | `builtins/mod.rs` | Table of all built-in functions (name → fn, SUBR/FSUBR) |
