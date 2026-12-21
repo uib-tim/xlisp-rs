@@ -2,6 +2,7 @@
 
 use crate::builtins::{Kind, TABLE};
 use crate::interp::Interp;
+use crate::io::Stream;
 use crate::reader::{is_lower, is_upper};
 use crate::symbol::Found;
 use crate::value::{Obj, Value, address};
@@ -127,6 +128,17 @@ impl Interp {
                     out.extend_from_slice(self.symbol_name(c.name));
                 }
                 out.extend_from_slice(format!(": #{:x}>", address(v)).as_bytes());
+            }
+            Obj::Stream(st) => {
+                let tag = match st {
+                    Stream::Closed => return out.extend_from_slice(b"#<Closed-Stream>"),
+                    Stream::Console => "Terminal-Stream",
+                    Stream::Stdin => "Stdin-Stream",
+                    Stream::Stdout { .. } => "Stdout-Stream",
+                    Stream::File(_) => "Input-Stream",
+                    Stream::Unnamed(_) => "Unnamed-Stream",
+                };
+                out.extend_from_slice(format!("#<{tag}: #{:x}>", address(v)).as_bytes());
             }
             Obj::Free => out.extend_from_slice(format!("#<Free: #{:x}>", address(v)).as_bytes()),
         }
@@ -297,27 +309,27 @@ pub fn fmt_flonum(f: f64) -> String {
     if f.is_nan() {
         return "NaN".into();
     }
-    let mut s = fmt_g(f);
+    let mut s = fmt_g(f, 6);
     if !s.contains(['.', 'e', 'E']) {
         s.push_str(".0");
     }
     s
 }
 
-/// C `printf("%g")`: 6 significant digits, trailing zeros removed.
-fn fmt_g(f: f64) -> String {
-    const P: i32 = 6;
+/// C `printf("%.*g")`: `prec` significant digits, trailing zeros removed.
+pub fn fmt_g(f: f64, prec: usize) -> String {
+    let p = prec.max(1) as i32;
     if f == 0.0 {
         return if f.is_sign_negative() { "-0" } else { "0" }.into();
     }
-    let sci = format!("{:.*e}", (P - 1) as usize, f);
+    let sci = format!("{:.*e}", (p - 1) as usize, f);
     let (mant, exp) = sci.split_once('e').unwrap();
     let x: i32 = exp.parse().unwrap();
-    if !(-4..P).contains(&x) {
+    if !(-4..p).contains(&x) {
         let sign = if x < 0 { '-' } else { '+' };
         format!("{}e{sign}{:02}", strip_zeros(mant), x.abs())
     } else {
-        strip_zeros(&format!("{:.*}", (P - 1 - x) as usize, f)).to_string()
+        strip_zeros(&format!("{:.*}", (p - 1 - x) as usize, f)).to_string()
     }
 }
 

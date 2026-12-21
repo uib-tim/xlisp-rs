@@ -1,5 +1,8 @@
 //! Interpreter state and basic data accessors (C: xlglob.c, xlinit.c, xldmem.c).
 
+use std::io::{self, IsTerminal};
+
+use crate::io::Input;
 use crate::value::{Heap, Obj, Package, Symbol, Value};
 
 /// Well-known symbols (C `s_*`, `k_*` and `lk_*` globals).
@@ -25,6 +28,20 @@ pub struct Syms {
     pub read_suppress: Value,
     pub read_base: Value,
     pub features: Value,
+    pub breakenable: Value,
+    pub displace_macros: Value,
+    pub gensym_counter: Value,
+    /// SETF places (C `s_car` & co.) and the DEFSETF properties `*SETF*`, `*SETF-LAMBDA*`.
+    pub car: Value,
+    pub cdr: Value,
+    pub nth: Value,
+    pub aref: Value,
+    pub get: Value,
+    pub symbol_value: Value,
+    pub symbol_function: Value,
+    pub symbol_plist: Value,
+    pub setf: Value,
+    pub setfl: Value,
     /// REPL history variables: `-`, `+ ++ +++`, `* ** ***`.
     pub minus: Value,
     pub plus: [Value; 3],
@@ -87,6 +104,12 @@ pub struct Interp {
     pub gc_threshold: usize,
     /// Collect at every safe point (env XLISP_GC_STRESS): finds missing GC roots.
     pub gc_stress: bool,
+    /// Standard input, shared by the console and stdin streams.
+    pub stdin: Input,
+    /// Stdin is a terminal (C `!redirectin`): prompts are shown.
+    pub stdin_tty: bool,
+    /// Console output column (C `lposition`).
+    pub console_col: usize,
 }
 
 impl Interp {
@@ -107,10 +130,14 @@ impl Interp {
             depth: 0,
             gc_threshold: crate::gc::MIN_THRESHOLD,
             gc_stress: std::env::var_os("XLISP_GC_STRESS").is_some(),
+            stdin: Input::new(io::stdin().lock()),
+            stdin_tty: io::stdin().is_terminal(),
+            console_col: 0,
         };
         it.init_packages();
         it.init_symbols();
         it.init_readtable();
+        it.init_streams();
         it.init_builtins();
         it
     }
@@ -140,6 +167,19 @@ impl Interp {
             read_suppress: self.enter("*READ-SUPPRESS*"),
             read_base: self.enter("*READ-BASE*"),
             features: self.enter("*FEATURES*"),
+            breakenable: self.enter("*BREAKENABLE*"),
+            displace_macros: self.enter("*DISPLACE-MACROS*"),
+            gensym_counter: self.enter("*GENSYM-COUNTER*"),
+            car: self.enter("CAR"),
+            cdr: self.enter("CDR"),
+            nth: self.enter("NTH"),
+            aref: self.enter("AREF"),
+            get: self.enter("GET"),
+            symbol_value: self.enter("SYMBOL-VALUE"),
+            symbol_function: self.enter("SYMBOL-FUNCTION"),
+            symbol_plist: self.enter("SYMBOL-PLIST"),
+            setf: self.enter("*SETF*"),
+            setfl: self.enter("*SETF-LAMBDA*"),
             minus: self.enter("-"),
             plus: [self.enter("+"), self.enter("++"), self.enter("+++")],
             star: [self.enter("*"), self.enter("**"), self.enter("***")],
@@ -172,6 +212,24 @@ impl Interp {
         ];
         specials.extend(s.plus);
         specials.extend(s.star);
+        specials.extend([s.breakenable, s.displace_macros]);
+        for name in [
+            "*EVALHOOK*",
+            "*APPLYHOOK*",
+            "*TRACELIST*",
+            "*TRACENABLE*",
+            "*TRACELIMIT*",
+            "*GC-FLAG*",
+            "*GC-HOOK*",
+            "*PRINT-BASE*",
+            "*INTEGER-FORMAT*",
+            "*FLOAT-FORMAT*",
+            "*DOS-INPUT*",
+            "*STARTUP-FUNCTIONS*",
+            "*COMMAND-LINE*",
+        ] {
+            specials.push(self.enter(name));
+        }
         // C `setsvalue`: system variables are special.
         for v in specials {
             self.set_special(v, Value::Nil);
@@ -180,10 +238,15 @@ impl Interp {
         self.set_special(s.readtable_case, s.k_upcase);
         self.set_special(s.package, self.user_pack);
         self.set_special(s.readtable, Value::Nil);
+        self.set_special(s.gensym_counter, Value::Fixnum(1));
+        let lfa = self.enter("*LOAD-FILE-ARGUMENTS*");
+        self.set_special(lfa, t);
+        let copyright = self.enter("**Copyright-1988-by-David-Betz**");
+        self.set_special(copyright, t);
         self.s = s;
     }
 
-    fn set_special(&mut self, sym: Value, val: Value) {
+    pub(crate) fn set_special(&mut self, sym: Value, val: Value) {
         self.set_value(sym, val);
         self.symbol_mut(sym).unwrap().special = true;
     }

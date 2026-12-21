@@ -58,6 +58,7 @@ Skip entirely: DOS/OS2/Amiga/BeOS stuff files, `gccasm.s`, makefiles, Borland/Wi
 - **Platform code** lives only in `os.rs` behind `cfg`. No `unsafe` outside it, and only if unavoidable.
 - **Dependencies**: std first. Acceptable: `num-bigint`/`num-rational`/`num-complex` for numerics, `rustyline` for line editing. Anything else needs a reason in the PR.
 - Error messages and the REPL prompt (`> `, break levels `1> `) copy the C text so the Lisp files that inspect them keep working.
+- **Console = stderr**, as in the C Unix build (`ostputc` writes fd 2): prompts, `; loading`, errors and `*TERMINAL-IO*` go to stderr. `*STANDARD-OUTPUT*` is a stdout stream only when stdout is redirected (else the console); likewise `*STANDARD-INPUT*` for stdin (`io.rs`).
 
 ## Build & test
 
@@ -74,7 +75,8 @@ Integration tests (in `tests/`) run the binary with `XLPATH=req/lsp` and:
    Fails on `***** Failed test`, `* expected `, `error: `, or if the run does not finish.
    Tests start as `#[ignore]`; **remove the `#[ignore]` when a milestone makes a file pass.**
    See progress with `cargo test --test verify -- --ignored`.
-2. (later) load the Euler files in `xlisp_euler/` and compare results (slow ones behind `#[ignore]`).
+2. `tests/startup.rs`: `init.lsp` loads from `XLPATH` and from the embedded copy.
+3. (later) load the Euler files in `xlisp_euler/` and compare results (slow ones behind `#[ignore]`).
 
 Before considering a change done: `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test`.
 

@@ -5,24 +5,22 @@
 //! `(:TMACRO . fn)` / `(:NMACRO . fn)`. The built-in read macros are subrs
 //! that the reader dispatches natively.
 
-use std::io::BufRead;
-
 use crate::interp::Interp;
 use crate::symbol::Found;
 use crate::value::{LResult, Obj, Value, error, fail};
 
-/// C `STRMAX`: maximum token length.
-const STRMAX: usize = 250;
+/// C `STRMAX`: maximum token length (MAXPATHLEN in the Unix builds; 1024 on macOS).
+const STRMAX: usize = 1024;
 
 // Subr ids of the built-in read macros (C `FT_RM*`).
-const RM_HASH: u16 = 0;
+pub const RM_HASH: u16 = 0;
 const RM_QUOTE: u16 = 1;
 const RM_DQUOTE: u16 = 2;
 const RM_BQUOTE: u16 = 3;
 const RM_COMMA: u16 = 4;
 const RM_LPAR: u16 = 5;
 const RM_RPAR: u16 = 6;
-const RM_SEMI: u16 = 7;
+pub const RM_SEMI: u16 = 7;
 
 // ponytail: case conversion is ASCII only; C used a Latin-1 table (ASCII8),
 // which would corrupt UTF-8 symbol names. No shipped .lsp file has non-ASCII bytes.
@@ -31,47 +29,6 @@ pub fn is_upper(c: u8) -> bool {
 }
 pub fn is_lower(c: u8) -> bool {
     c.is_ascii_lowercase()
-}
-
-/// Byte source with push-back (stands in for a Lisp stream until milestone 7).
-pub struct Input {
-    src: Box<dyn BufRead>,
-    back: Vec<u8>,
-}
-
-impl Input {
-    pub fn new(src: impl BufRead + 'static) -> Self {
-        Input {
-            src: Box::new(src),
-            back: Vec::new(),
-        }
-    }
-
-    #[cfg(test)]
-    pub fn from_bytes(bytes: &[u8]) -> Self {
-        Input::new(std::io::Cursor::new(bytes.to_vec()))
-    }
-
-    pub fn getc(&mut self) -> Option<u8> {
-        if let Some(c) = self.back.pop() {
-            return Some(c);
-        }
-        let c = *self.src.fill_buf().ok()?.first()?;
-        self.src.consume(1);
-        Some(c)
-    }
-
-    pub fn ungetc(&mut self, c: Option<u8>) {
-        if let Some(c) = c {
-            self.back.push(c);
-        }
-    }
-
-    /// Discard the rest of the current line (C `xlflush` on the console).
-    pub fn flush_line(&mut self) {
-        self.back.clear();
-        while !matches!(self.getc(), None | Some(b'\n')) {}
-    }
 }
 
 /// Readtable entry (C `tentry`).
@@ -193,30 +150,36 @@ impl Interp {
     }
 
     /// C `xlread`: read one expression; `None` at end of input.
-    pub fn read(&mut self, inp: &mut Input) -> LResult<Option<Value>> {
-        loop {
-            match self.read_one(inp)? {
-                Read::Eof => return Ok(None),
-                Read::Nothing => {}
-                Read::Val(v) => return Ok(Some(v)),
+    /// The stream is kept rooted while user read macros run.
+    pub fn read(&mut self, inp: Value) -> LResult<Option<Value>> {
+        let sp = self.stack.len();
+        self.stack.push(inp);
+        let r = loop {
+            match self.read_one(inp) {
+                Ok(Read::Eof) => break Ok(None),
+                Ok(Read::Nothing) => {}
+                Ok(Read::Val(v)) => break Ok(Some(v)),
+                Err(e) => break Err(e),
             }
-        }
+        };
+        self.stack.truncate(sp);
+        r
     }
 
     /// Read an expression that must be there (EOF is an error).
-    fn read_required(&mut self, inp: &mut Input) -> LResult {
+    fn read_required(&mut self, inp: Value) -> LResult {
         self.read(inp)?.map_or_else(eof, Ok)
     }
 
     /// C `readone`.
-    fn read_one(&mut self, inp: &mut Input) -> LResult<Read> {
-        let Some(ch) = inp.getc() else {
+    fn read_one(&mut self, inp: Value) -> LResult<Read> {
+        let Some(ch) = self.getc(inp) else {
             return Ok(Read::Eof);
         };
         match self.tentry(Some(ch)) {
             Syntax::White => Ok(Read::Nothing),
             Syntax::Const | Syntax::SEscape | Syntax::MEscape => {
-                inp.ungetc(Some(ch));
+                self.ungetc(inp, Some(ch));
                 Ok(Read::Val(self.psymbol(inp)?))
             }
             Syntax::Macro { func, .. } => Ok(match self.call_macro(inp, ch, func)? {
@@ -228,22 +191,30 @@ impl Interp {
     }
 
     /// C `callmacro`. Returns `None` when the macro read nothing (comments).
-    fn call_macro(&mut self, inp: &mut Input, ch: u8, func: Value) -> LResult<Option<Value>> {
+    fn call_macro(&mut self, inp: Value, ch: u8, func: Value) -> LResult<Option<Value>> {
         let id = match self.heap.get(func) {
-            Some(Obj::Subr(id)) => *id,
-            // ponytail: user read macros (SET-MACRO-CHARACTER) need the evaluator, milestone 2.
-            _ => return error("read macro not supported yet", Value::Char(ch)),
+            Some(Obj::Subr(id)) if *id <= RM_SEMI => *id,
+            _ => {
+                // User read macro: (fn stream char) returns a list of the value, or NIL.
+                let v = self.apply(func, &[inp, Value::Char(ch)])?;
+                return Ok(self.is_cons(v).then(|| self.car(v)));
+            }
         };
+        self.builtin_macro(inp, id)
+    }
+
+    /// The built-in read macros, also callable as functions (see builtins).
+    pub(crate) fn builtin_macro(&mut self, inp: Value, id: u16) -> LResult<Option<Value>> {
         Ok(match id {
             RM_HASH => self.rm_hash(inp)?,
             RM_QUOTE => Some(self.pquote(inp, self.s.quote)?),
             RM_DQUOTE => Some(self.rm_dquote(inp)?),
             RM_BQUOTE => Some(self.pquote(inp, self.s.backquote)?),
             RM_COMMA => {
-                let sym = match inp.getc() {
+                let sym = match self.getc(inp) {
                     Some(b'@') => self.s.comma_at,
                     c => {
-                        inp.ungetc(c);
+                        self.ungetc(inp, c);
                         self.s.comma
                     }
                 };
@@ -252,7 +223,7 @@ impl Interp {
             RM_LPAR => Some(self.plist(inp)?),
             RM_RPAR => return fail("misplaced close paren"),
             RM_SEMI => {
-                while !matches!(inp.getc(), None | Some(b'\n')) {}
+                while !matches!(self.getc(inp), None | Some(b'\n')) {}
                 None
             }
             _ => unreachable!("unknown read macro {id}"),
@@ -260,14 +231,14 @@ impl Interp {
     }
 
     /// C `rmhash`: the `#` dispatch macro.
-    fn rm_hash(&mut self, inp: &mut Input) -> LResult<Option<Value>> {
-        let Some(ch) = inp.getc() else {
+    fn rm_hash(&mut self, inp: Value) -> LResult<Option<Value>> {
+        let Some(ch) = self.getc(inp) else {
             return eof();
         };
         Ok(Some(match ch {
             b'\'' => self.pquote(inp, self.s.function)?,
             b'(' => {
-                inp.ungetc(Some(ch));
+                self.ungetc(inp, Some(ch));
                 let items = self.read_list(inp)?;
                 self.make_vector(items)
             }
@@ -284,7 +255,7 @@ impl Interp {
                 // Nested #| ... |# comment.
                 let (mut depth, mut last) = (1, None);
                 while depth > 0 {
-                    let Some(c) = inp.getc() else { break };
+                    let Some(c) = self.getc(inp) else { break };
                     let mut cur = Some(c);
                     if last == Some(b'|') && c == b'#' {
                         depth -= 1;
@@ -306,16 +277,23 @@ impl Interp {
                     return Ok(None);
                 }
             }
-            // ponytail: these need later milestones (evaluator, structs, complex numbers).
-            b'.' => return fail("#. not supported yet"),
+            // ponytail: these need later milestones (structs, complex numbers).
+            b'.' => {
+                let expr = self.read_required(inp)?;
+                if self.suppressed() {
+                    Value::Nil
+                } else {
+                    self.eval(expr)?
+                }
+            }
             b's' | b'S' => return fail("#S not supported yet"),
             b'c' | b'C' => return fail("#C not supported yet"),
             b'0'..=b'9' => {
                 let mut radix = u32::from(ch - b'0');
-                let mut next = inp.getc();
+                let mut next = self.getc(inp);
                 if let Some(d @ b'0'..=b'9') = next {
                     radix = radix * 10 + u32::from(d - b'0');
-                    next = inp.getc();
+                    next = self.getc(inp);
                 }
                 if !matches!(next, Some(b'r' | b'R')) || !(2..=36).contains(&radix) {
                     return fail("bad radix specifier");
@@ -327,7 +305,7 @@ impl Interp {
     }
 
     /// Read and discard one expression with `*READ-SUPPRESS*` bound to T.
-    fn read_suppressed(&mut self, inp: &mut Input) -> LResult<()> {
+    fn read_suppressed(&mut self, inp: Value) -> LResult<()> {
         let rs = self.s.read_suppress;
         let old = self.value(rs);
         self.set_value(rs, self.s.t);
@@ -366,10 +344,10 @@ impl Interp {
     }
 
     /// `#\x`, `#\Newline`, `#\M-a`, `#\C-a` ...
-    fn pchar(&mut self, inp: &mut Input) -> LResult {
+    fn pchar(&mut self, inp: Value) -> LResult {
         let mut buf = Vec::new();
         while buf.len() < STRMAX - 1 {
-            let c = inp.getc();
+            let c = self.getc(inp);
             match c {
                 Some(c)
                     if buf.is_empty()
@@ -380,7 +358,7 @@ impl Interp {
                     buf.push(c)
                 }
                 _ => {
-                    inp.ungetc(c);
+                    self.ungetc(inp, c);
                     break;
                 }
             }
@@ -414,7 +392,7 @@ impl Interp {
     }
 
     /// C `rmdquote`: string literal.
-    fn rm_dquote(&mut self, inp: &mut Input) -> LResult {
+    fn rm_dquote(&mut self, inp: Value) -> LResult {
         let mut s = Vec::new();
         loop {
             let mut ch = self.checkeof(inp)?;
@@ -443,9 +421,9 @@ impl Interp {
     }
 
     /// C `checkeof`: next byte, skipping CR (DOS line ends); EOF is an error.
-    fn checkeof(&mut self, inp: &mut Input) -> LResult<u8> {
+    fn checkeof(&mut self, inp: Value) -> LResult<u8> {
         loop {
-            match inp.getc() {
+            match self.getc(inp) {
                 None => return eof(),
                 Some(b'\r') => {}
                 Some(c) => return Ok(c),
@@ -454,24 +432,34 @@ impl Interp {
     }
 
     /// C `nextch`: peek at the next non-blank byte.
-    fn nextch(&mut self, inp: &mut Input) -> Option<u8> {
-        let mut c = inp.getc();
+    fn nextch(&mut self, inp: Value) -> Option<u8> {
+        let mut c = self.getc(inp);
         while c.is_some_and(|c| c.is_ascii_whitespace() || c == 0x0b) {
-            c = inp.getc();
+            c = self.getc(inp);
         }
-        inp.ungetc(c);
+        self.ungetc(inp, c);
         c
     }
 
     /// C `pquote`: `(sym expr)`.
-    fn pquote(&mut self, inp: &mut Input, sym: Value) -> LResult {
+    fn pquote(&mut self, inp: Value, sym: Value) -> LResult {
         let expr = self.read_required(inp)?;
         Ok(self.list(&[sym, expr]))
     }
 
     /// C `plist`: the rest of a list after `(`.
-    fn plist(&mut self, inp: &mut Input) -> LResult {
-        let (mut head, mut last) = (Value::Nil, Value::Nil);
+    fn plist(&mut self, inp: Value) -> LResult {
+        // The list hangs from a rooted anchor cell: read macros may run Lisp code.
+        let anchor = self.cons(Value::Nil, Value::Nil);
+        let sp = self.stack.len();
+        self.stack.push(anchor);
+        let r = self.plist_into(inp, anchor);
+        self.stack.truncate(sp);
+        r.map(|_| self.cdr(anchor))
+    }
+
+    fn plist_into(&mut self, inp: Value, anchor: Value) -> LResult<()> {
+        let mut last = anchor;
         while self.nextch(inp) != Some(b')') {
             let expr = match self.read_one(inp)? {
                 Read::Eof => return eof(),
@@ -479,7 +467,7 @@ impl Interp {
                 Read::Val(v) => v,
             };
             if expr.eq(self.s.dot) {
-                if last.is_nil() {
+                if last == anchor {
                     return fail("invalid dotted pair");
                 }
                 let tail = self.read_required(inp)?;
@@ -489,44 +477,44 @@ impl Interp {
                 }
             } else {
                 let cell = self.cons(expr, Value::Nil);
-                if last.is_nil() {
-                    head = cell;
-                } else {
-                    self.set_cdr(last, cell);
-                }
+                self.set_cdr(last, cell);
                 last = cell;
             }
         }
-        inp.getc();
-        Ok(head)
+        self.getc(inp);
+        Ok(())
     }
 
     /// C `readlist`: `( expr* )` for vectors.
-    fn read_list(&mut self, inp: &mut Input) -> LResult<Vec<Value>> {
+    fn read_list(&mut self, inp: Value) -> LResult<Vec<Value>> {
         if self.nextch(inp) != Some(b'(') {
             return fail("expecting an open paren");
         }
-        inp.getc();
-        let mut items = Vec::new();
-        loop {
+        self.getc(inp);
+        // Read elements are kept on the GC stack until the vector is built.
+        let sp = self.stack.len();
+        let r = loop {
             match self.nextch(inp) {
-                None => return eof(),
-                Some(b')') => break,
+                None => break eof(),
+                Some(b')') => break Ok(()),
                 _ => {}
             }
-            match self.read_one(inp)? {
-                Read::Eof => return eof(),
-                Read::Nothing => {}
-                Read::Val(v) => items.push(v),
+            match self.read_one(inp) {
+                Ok(Read::Eof) => break eof(),
+                Ok(Read::Nothing) => {}
+                Ok(Read::Val(v)) => self.stack.push(v),
+                Err(e) => break Err(e),
             }
-        }
-        inp.getc();
+        };
+        let items = self.stack.split_off(sp);
+        r?;
+        self.getc(inp);
         Ok(items)
     }
 
     /// C `pname`: accumulate a token, applying escapes and `*READTABLE-CASE*`.
     /// Returns (name, escaped, index of first unescaped ':').
-    fn pname(&mut self, inp: &mut Input) -> LResult<(Vec<u8>, bool, Option<usize>)> {
+    fn pname(&mut self, inp: Value) -> LResult<(Vec<u8>, bool, Option<usize>)> {
         let rtcase = self.value(self.s.readtable_case);
         let s = &self.s;
         let (downcase, preserve, invert) = (
@@ -537,7 +525,7 @@ impl Interp {
         let (mut buf, mut esc, mut pack) = (Vec::new(), false, None);
         let (mut low, mut up) = (0, 0);
         let last = loop {
-            let ch = inp.getc();
+            let ch = self.getc(inp);
             match self.tentry(ch) {
                 Syntax::SEscape => {
                     store(&mut buf, self.checkeof(inp)?);
@@ -546,7 +534,7 @@ impl Interp {
                 Syntax::MEscape => {
                     esc = true;
                     loop {
-                        let Some(c) = inp.getc() else {
+                        let Some(c) = self.getc(inp) else {
                             return eof();
                         };
                         match self.tentry(Some(c)) {
@@ -598,13 +586,13 @@ impl Interp {
             return fail("zero length name");
         }
         if !matches!(self.tentry(last), Syntax::White) {
-            inp.ungetc(last);
+            self.ungetc(inp, last);
         }
         Ok((buf, esc, pack))
     }
 
     /// C `psymbol`: a token is a number, a symbol, or a package-qualified symbol.
-    fn psymbol(&mut self, inp: &mut Input) -> LResult {
+    fn psymbol(&mut self, inp: Value) -> LResult {
         let (name, esc, pack) = self.pname(inp)?;
         if self.suppressed() {
             return Ok(Value::Nil);
@@ -741,12 +729,12 @@ impl Interp {
     }
 
     /// C `pnumber`: number after `#b`, `#o`, `#x`, `#nR`.
-    fn pnumber(&mut self, inp: &mut Input, radix: u32) -> LResult {
+    fn pnumber(&mut self, inp: Value, radix: u32) -> LResult {
         let mut buf = String::new();
         let (mut digits, mut sign) = (0, false);
         let mut ch;
         loop {
-            ch = inp.getc();
+            ch = self.getc(inp);
             let Some(c) = ch else { break };
             if buf.len() >= STRMAX {
                 return fail("number too long to process");
@@ -766,7 +754,7 @@ impl Interp {
             }
         }
         if !matches!(self.tentry(ch), Syntax::White) {
-            inp.ungetc(ch);
+            self.ungetc(inp, ch);
         }
         if digits == 0 {
             return fail("unrecognized number");

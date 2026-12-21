@@ -3,134 +3,178 @@
 mod builtins;
 mod control;
 mod eval;
+mod format;
 mod gc;
 mod interp;
+mod io;
+mod number;
 mod printer;
 mod reader;
 mod symbol;
 mod value;
 
-use std::io::{self, IsTerminal, Write};
-
 use interp::Interp;
-use reader::Input;
-use value::Unwind;
+use value::{LResult, Unwind, Value};
 
 const BANNER: &str = "XLISP-PLUS version 3.05\n\
 Portions Copyright (c) 1988, by David Betz.\n\
 Modified by Thomas Almy and others.";
 
-/// Console output with column tracking, for FRESH-LINE behaviour (C `lposition`).
-struct Console {
-    col: usize,
-}
-
-impl Console {
-    fn write(&mut self, bytes: &[u8], to_stderr: bool) {
-        if let Some(i) = bytes.iter().rposition(|&c| c == b'\n') {
-            self.col = bytes.len() - i - 1;
-        } else {
-            self.col += bytes.len();
-        }
-        // Output errors (closed pipe) are ignored, as in C.
-        let _ = if to_stderr {
-            io::stderr().write_all(bytes)
-        } else {
-            io::stdout()
-                .write_all(bytes)
-                .and_then(|_| io::stdout().flush())
-        };
-    }
-
-    fn fresh_line(&mut self, to_stderr: bool) {
-        if self.col != 0 {
-            self.write(b"\n", to_stderr);
-        }
-    }
-}
-
 fn main() {
     let repl = std::thread::Builder::new()
         .stack_size(eval::STACK_SIZE)
-        .spawn(repl)
+        .spawn(run)
         .expect("cannot start interpreter thread");
-    std::process::exit(repl.join().unwrap_or(1));
+    let code = repl.join().unwrap_or(1);
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    std::process::exit(code);
+}
+
+/// Command-line switches (C `main` in xlisp.c).
+struct Options {
+    verbose: bool,
+    /// `-b`: an uncaught error ends the program (C `batchmode`).
+    batch: bool,
+    files: Vec<String>,
+}
+
+fn options(args: &[String]) -> Result<Options, i32> {
+    let mut o = Options {
+        verbose: false,
+        batch: false,
+        files: Vec::new(),
+    };
+    for a in &args[1..] {
+        let Some(switch) = a.strip_prefix('-') else {
+            o.files.push(a.clone());
+            continue;
+        };
+        match switch.chars().next().map(|c| c.to_ascii_lowercase()) {
+            Some('v') => o.verbose = true,
+            Some('b') => o.batch = true,
+            // ponytail: transcript files (DRIBBLE) and workspaces come later (milestones 7, 8).
+            Some('t' | 'w') => {}
+            Some('?') => {
+                eprintln!(
+                    "Valid Arguments:\n\t-?\tThis help\n\
+                     \t-tfname\tOpen transcript (dribble) file fname\n\
+                     \t-v\tLoad verbosely\n\
+                     \t-b\tBatch mode (non-interactive)\n\
+                     \tfname\tLoad file fname"
+                );
+                return Err(1);
+            }
+            _ => eprintln!("Bad switch: {a}"),
+        }
+    }
+    Ok(o)
+}
+
+fn run() -> i32 {
+    let args: Vec<String> = std::env::args().collect();
+    let opts = match options(&args) {
+        Ok(o) => o,
+        Err(code) => return code,
+    };
+    let mut it = Interp::new();
+    if it.stdin_tty {
+        eprintln!("{BANNER}\nxlisp-rs {}", env!("CARGO_PKG_VERSION"));
+    }
+    let line: Vec<Value> = args.iter().map(|a| it.make_string(a.as_bytes())).collect();
+    let line = it.list(&line);
+    let cl = it.enter("*COMMAND-LINE*");
+    it.set_value(cl, line);
+
+    // C: an error during startup goes to the top level (or the break loop).
+    let r = it.load("init.lsp", true, false);
+    toplevel_error(&mut it, r, opts.batch);
+    let lfa = it.enter("*LOAD-FILE-ARGUMENTS*");
+    if !it.value(lfa).is_nil() {
+        for f in &opts.files {
+            let r = it.load(f, true, opts.verbose).and_then(|ok| {
+                if ok {
+                    Ok(Value::Nil)
+                } else {
+                    let name = it.make_string(f.as_bytes());
+                    value::error("can't load file", name)
+                }
+            });
+            if toplevel_error(&mut it, r.map(|_| true), opts.batch) {
+                break;
+            }
+        }
+    }
+    repl(&mut it, opts.batch);
+    0
+}
+
+/// Report an error that reached the top level; true if there was one.
+fn toplevel_error<T>(it: &mut Interp, r: LResult<T>, batch: bool) -> bool {
+    let Err(e) = r else { return false };
+    it.print_error(&e);
+    if batch {
+        // C `xlfatal("uncaught error")`.
+        println!("error: uncaught error");
+        use std::io::Write;
+        let _ = std::io::stdout().flush();
+        std::process::exit(0);
+    }
+    it.reset();
+    for name in ["*EVALHOOK*", "*APPLYHOOK*"] {
+        let sym = it.enter(name);
+        it.set_value(sym, Value::Nil);
+    }
+    if it.stdin_tty {
+        it.flush_input();
+    }
+    true
 }
 
 /// C `toplevelloop`: read, evaluate, print.
-fn repl() -> i32 {
-    let mut it = Interp::new();
-    let interactive = io::stdin().is_terminal();
-    let mut con = Console { col: 0 };
-    if interactive {
-        eprintln!("{BANNER}\nxlisp-rs {}", env!("CARGO_PKG_VERSION"));
-    }
-    let mut inp = Input::new(io::stdin().lock());
+fn repl(it: &mut Interp, batch: bool) {
     loop {
-        if interactive {
+        if it.stdin_tty {
             let mut prompt = Vec::new();
             if let Some(p) = it.current_package().filter(|&p| p != it.user_pack) {
                 prompt.extend_from_slice(it.package_name(p));
             }
             prompt.extend_from_slice(b"> ");
-            con.write(&prompt, false);
+            let dbg = it.std_stream("*DEBUG-IO*");
+            it.put(dbg, &prompt);
         }
-        let result = it.read(&mut inp);
-        if interactive {
-            con.col = 0; // the user's Enter ended the line
-        }
-        let result = match result {
-            Ok(None) => return 0,
-            Ok(Some(expr)) => it.eval_toplevel(expr),
-            Err(e) => Err(e),
-        };
-        match result {
-            Ok(v) => {
-                con.fresh_line(false);
-                let mut out = it.print_to_vec(v, true);
-                out.push(b'\n');
-                con.write(&out, false);
+        let input = it.std_stream("*STANDARD-INPUT*");
+        let r = it.read(input).and_then(|expr| match expr {
+            None => Ok(None),
+            Some(expr) => it.eval_toplevel(expr).map(Some),
+        });
+        match r {
+            Ok(None) => return,
+            Ok(Some(v)) => {
+                let out = it.std_stream("*STANDARD-OUTPUT*");
+                it.fresh_line(out);
+                it.print_to(out, v, true);
+                it.put(out, b"\n");
             }
             Err(e) => {
-                print_error(&it, &mut con, &e);
-                it.reset();
-                if interactive {
-                    inp.flush_line();
-                }
+                toplevel_error(it, Err::<(), Unwind>(e), batch);
             }
         }
     }
-}
-
-/// C `xlerrprint`: "error: <message> - <argument>".
-fn print_error(it: &Interp, con: &mut Console, e: &Unwind) {
-    let (msg, arg) = match e {
-        Unwind::Error { msg, arg } => (msg.as_str(), *arg),
-        // THROW, RETURN-FROM and GO check their target first, so these can't escape.
-        _ => ("non-local exit escaped to top level", None),
-    };
-    con.fresh_line(true);
-    let mut out = format!("error: {msg}").into_bytes();
-    if let Some(arg) = arg {
-        out.extend_from_slice(b" - ");
-        it.print(arg, true, &mut out);
-    }
-    out.push(b'\n');
-    con.write(&out, true);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::value::Value;
 
     /// Read every expression in `src` and print each one with PRIN1.
     fn roundtrip(src: &str) -> String {
         let mut it = Interp::new();
-        let mut inp = Input::from_bytes(src.as_bytes());
+        let inp = it.make_ustream(src.as_bytes());
+        it.stack.push(inp);
         let mut out = Vec::new();
         loop {
-            match it.read(&mut inp) {
+            match it.read(inp) {
                 Ok(None) => break,
                 Ok(Some(v)) => it.print(v, true, &mut out),
                 Err(Unwind::Error { msg, .. }) => {
@@ -184,10 +228,8 @@ mod tests {
     #[test]
     fn print_level_and_length() {
         let mut it = Interp::new();
-        let v = it
-            .read(&mut Input::from_bytes(b"(1 (2 (3 (4))) 5 6 7)"))
-            .unwrap()
-            .unwrap();
+        let inp = it.make_ustream(b"(1 (2 (3 (4))) 5 6 7)");
+        let v = it.read(inp).unwrap().unwrap();
         it.set_value(it.s.print_level, Value::Fixnum(2));
         it.set_value(it.s.print_length, Value::Fixnum(3));
         assert_eq!(it.print_to_vec(v, true), b"(1 (2 #) 5 ... )");
@@ -196,10 +238,8 @@ mod tests {
     #[test]
     fn print_case() {
         let mut it = Interp::new();
-        let v = it
-            .read(&mut Input::from_bytes(b"(foo-bar |x|)"))
-            .unwrap()
-            .unwrap();
+        let inp = it.make_ustream(b"(foo-bar |x|)");
+        let v = it.read(inp).unwrap().unwrap();
         it.set_value(it.s.print_case, it.s.k_downcase);
         assert_eq!(it.print_to_vec(v, true), b"(foo-bar |x|)");
         it.set_value(it.s.print_case, it.s.k_capitalize);
