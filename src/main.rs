@@ -6,6 +6,7 @@ mod debug;
 mod eval;
 mod format;
 mod gc;
+mod graphics;
 mod image;
 mod interp;
 mod io;
@@ -22,10 +23,13 @@ use interp::Interp;
 use value::{LResult, Unwind, Value};
 
 fn main() {
+    // The graphics window must live on the main thread (macOS).
+    let (tx, rx) = std::sync::mpsc::channel();
     let repl = std::thread::Builder::new()
         .stack_size(eval::STACK_SIZE)
-        .spawn(run)
+        .spawn(|| run(tx))
         .expect("cannot start interpreter thread");
+    graphics::window_loop(rx);
     let code = repl.join().unwrap_or(1);
     use std::io::Write;
     let _ = std::io::stdout().flush();
@@ -80,13 +84,14 @@ fn options(args: &[String]) -> Result<Options, i32> {
     Ok(o)
 }
 
-fn run() -> i32 {
+fn run(frames: std::sync::mpsc::Sender<graphics::Frame>) -> i32 {
     let args: Vec<String> = std::env::args().collect();
     let opts = match options(&args) {
         Ok(o) => o,
         Err(code) => return code,
     };
     let mut it = Interp::new();
+    it.gfx.tx = Some(frames);
     if it.stdin_tty {
         eprintln!("XLISP-PLUS version {}", env!("CARGO_PKG_VERSION"));
     }

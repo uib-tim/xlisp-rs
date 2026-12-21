@@ -145,6 +145,8 @@ pub struct Interp {
     pub trace_indent: usize,
     /// C `*PRESERVE-WHITESPACE*`: set by READ-PRESERVING-WHITESPACE.
     pub read_pw: bool,
+    /// The graphics window (graphics.rs).
+    pub gfx: crate::graphics::Graphics,
     /// C `gccalls`, and `anodes` (only reported by ROOM).
     pub gc_count: i64,
     pub alloc_nodes: i64,
@@ -191,6 +193,7 @@ impl Interp {
             print_pending: Default::default(),
             trace_indent: 0,
             read_pw: false,
+            gfx: Default::default(),
             debug_level: 0,
             pending_image: None,
             transcript: None,
