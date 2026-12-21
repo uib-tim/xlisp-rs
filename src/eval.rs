@@ -1071,6 +1071,22 @@ mod tests {
     }
 
     #[test]
+    fn hash_tables_and_packages() {
+        assert_eq!(
+            run(
+                "(progn (setq h (make-hash-table :test #'equal)) nil) (setf (gethash \"a\" h) 1) \
+                 (nth-value 1 (gethash \"a\" h)) (gethash \"b\" h 0) \
+                 (remhash \"a\" h) (hash-table-count h) (type-of h) (hash 'abc 199) \
+                 (package-name (make-package \"P\" :use '(\"XLISP\"))) (export (intern \"S\" \"P\") \"P\") \
+                 (find-symbol \"S\" \"P\") (use-package \"P\") \
+                 (eq 's (find-symbol \"S\" \"P\")) (nth-value 1 (find-symbol \"S\")) \
+                 (unuse-package \"P\") (delete-package \"P\") (find-package \"P\")"
+            ),
+            "NIL 1 T 0 T 0 HASH-TABLE 53 \"P\" T P:S T T :INHERITED T T NIL"
+        );
+    }
+
+    #[test]
     fn errset_macroexpand_and_displacement() {
         assert_eq!(
             run(

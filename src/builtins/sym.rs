@@ -70,7 +70,13 @@ impl Interp {
             _ if self.is_symbol(arg) => self.find_package(self.symbol_name(arg)),
             _ => None,
         };
-        found.map_or_else(|| error("package not found", arg), Ok)
+        match found {
+            None => error("package not found", arg),
+            Some(p) if self.package(p).unwrap().names.is_empty() => {
+                crate::value::fail("deleted package")
+            }
+            Some(p) => Ok(p),
+        }
     }
 
     fn current_package_value(&self) -> Value {
@@ -236,12 +242,8 @@ pub fn intern(it: &mut Interp, args: &[Value]) -> LResult {
     };
     a.done()?;
     // C `xintern`: second value :INTERNAL, :EXTERNAL, :INHERITED or NIL.
-    let status = match it.find_symbol(&name, pack) {
-        Found::Internal(_) => it.enter(":INTERNAL"),
-        Found::External(_) => it.enter(":EXTERNAL"),
-        Found::Inherited(_) => it.enter(":INHERITED"),
-        Found::Missing => Value::Nil,
-    };
+    let found = it.find_symbol(&name, pack);
+    let status = status_key(it, found);
     let sym = it.intern(&name, pack);
     Ok(it.set_values(vec![sym, status]))
 }
@@ -274,29 +276,180 @@ pub fn remprop(it: &mut Interp, args: &[Value]) -> LResult {
     Ok(Value::Nil)
 }
 
-/// `(export symbols [package])`.
-pub fn export(it: &mut Interp, args: &[Value]) -> LResult {
+#[derive(Clone, Copy, PartialEq)]
+enum Op {
+    Export,
+    Unexport,
+    Import,
+    Shadow,
+    ShadowingImport,
+    Use,
+    Unuse,
+}
+
+/// C `packop`: `(op symbols [package])`, symbols a list or a single one.
+fn packop(it: &mut Interp, args: &[Value], op: Op) -> LResult {
     let mut a = Args::new(args);
-    let syms = a.next()?;
+    let arg = a.next()?;
     let pack = match a.opt() {
         Some(p) => it.package_arg(p)?,
         None => it.package_arg(it.current_package_value())?,
     };
     a.done()?;
-    let syms = if it.is_cons(syms) {
-        it.list_items(syms)
+    let items = if it.is_cons(arg) {
+        it.list_items(arg)
     } else {
-        vec![syms]
+        vec![arg]
     };
-    for &s in &syms {
-        symbol_arg(it, s)?;
+    for &x in &items {
+        match op {
+            Op::Use | Op::Unuse => {
+                if it.package_arg(x)? == it.keyword_pack && op == Op::Use {
+                    return crate::value::fail("can't explicitly use KEYWORD package");
+                }
+            }
+            Op::Shadow if matches!(it.heap.get(x), Some(Obj::Str(_))) => {}
+            _ => {
+                symbol_arg(it, x)?;
+            }
+        }
     }
-    if pack != it.keyword_pack {
-        for s in syms {
-            it.export(s, pack);
+    if pack == it.keyword_pack {
+        if op == Op::Unexport {
+            return crate::value::fail("can't unexport in KEYWORD package");
+        }
+        return Ok(it.s.t);
+    }
+    // ponytail: C reports conflicts with a continuable error (xlcerror) that
+    // rechecks after the user fixes them; here it is a plain error.
+    for &x in &items {
+        let conflict = match op {
+            Op::Import => {
+                let name = it.symbol_name(x).to_vec();
+                it.find_symbol(&name, pack).symbol().is_some_and(|f| f != x)
+            }
+            Op::Export => it.export_conflict(x, pack),
+            Op::Use => {
+                let to_use = it.package_arg(x)?;
+                to_use != pack && it.use_conflict(to_use, pack)
+            }
+            _ => false,
+        };
+        if conflict {
+            return error("name conflict", x);
+        }
+    }
+    for x in items {
+        match op {
+            Op::Export => {
+                let name = it.symbol_name(x).to_vec();
+                match it.find_symbol(&name, pack) {
+                    Found::Internal(f) | Found::Inherited(f) if f == x => it.export(x, pack),
+                    Found::External(f) if f == x => {}
+                    _ => return error("symbol not accessible", x),
+                }
+            }
+            Op::Unexport => it.unexport(x, pack),
+            Op::Import => it.import(x, pack),
+            Op::Shadow => {
+                let name = match it.heap.get(x) {
+                    Some(Obj::Str(s)) => s.clone(),
+                    _ => it.symbol_name(x).to_vec(),
+                };
+                it.shadow(&name, pack);
+            }
+            Op::ShadowingImport => it.shadowing_import(x, pack),
+            Op::Use => {
+                let p = it.package_arg(x)?;
+                it.use_package(p, pack);
+            }
+            Op::Unuse => {
+                let p = it.package_arg(x)?;
+                it.unuse_package(p, pack);
+            }
         }
     }
     Ok(it.s.t)
+}
+
+pub fn export(it: &mut Interp, args: &[Value]) -> LResult {
+    packop(it, args, Op::Export)
+}
+pub fn unexport(it: &mut Interp, args: &[Value]) -> LResult {
+    packop(it, args, Op::Unexport)
+}
+pub fn import(it: &mut Interp, args: &[Value]) -> LResult {
+    packop(it, args, Op::Import)
+}
+pub fn shadow(it: &mut Interp, args: &[Value]) -> LResult {
+    packop(it, args, Op::Shadow)
+}
+pub fn shadowing_import(it: &mut Interp, args: &[Value]) -> LResult {
+    packop(it, args, Op::ShadowingImport)
+}
+pub fn use_package(it: &mut Interp, args: &[Value]) -> LResult {
+    packop(it, args, Op::Use)
+}
+pub fn unuse_package(it: &mut Interp, args: &[Value]) -> LResult {
+    packop(it, args, Op::Unuse)
+}
+
+/// C `xlgastrorsym`: the name of a string or symbol argument.
+fn name_arg(it: &Interp, v: Value) -> LResult<Vec<u8>> {
+    if it.is_symbol(v) {
+        Ok(it.symbol_name(v).to_vec())
+    } else {
+        string_arg(it, v)
+    }
+}
+
+/// C `check_nicknames`: names that are free or already belong to `pack`.
+fn nicknames(it: &Interp, list: Value, pack: Value) -> LResult<Vec<Vec<u8>>> {
+    if !it.is_list(list) {
+        return error("must be a list", list);
+    }
+    let mut names = Vec::new();
+    for s in it.list_items(list) {
+        if !it.is_symbol(s) && !matches!(it.heap.get(s), Some(Obj::Str(_))) {
+            return error("not a string or symbol", s);
+        }
+        let name = name_arg(it, s)?;
+        if it.find_package(&name).is_some_and(|p| p != pack) {
+            return error("package already exists", s);
+        }
+        names.push(name);
+    }
+    Ok(names)
+}
+
+/// `(make-package name &key :nicknames :use)`.
+pub fn make_package(it: &mut Interp, args: &[Value]) -> LResult {
+    let mut a = Args::new(args);
+    let name_v = a.next()?;
+    let name = name_arg(it, name_v)?;
+    let [nicks, uses] = a.keys(it, [":NICKNAMES", ":USE"])?;
+    let nicks = nicknames(it, nicks.unwrap_or(Value::Nil), Value::Nil)?;
+    let uses = uses.unwrap_or(Value::Nil);
+    if !it.is_list(uses) {
+        return error("must be a list", uses);
+    }
+    let mut use_packs = Vec::new();
+    for u in it.list_items(uses) {
+        let p = it.package_arg(u)?;
+        if p == it.keyword_pack {
+            return crate::value::fail("can't explicitly use KEYWORD package");
+        }
+        use_packs.push(p);
+    }
+    if it.find_package(&name).is_some() {
+        return error("package already exists", name_v);
+    }
+    let pack = it.make_package(&[]);
+    it.package_mut(pack).unwrap().names = std::iter::once(name).chain(nicks).collect();
+    for u in use_packs {
+        it.use_package(u, pack);
+    }
+    Ok(pack)
 }
 
 /// C `xinpackage` (special form): the name is not evaluated.
@@ -320,9 +473,158 @@ pub fn in_package(it: &mut Interp, args: Value) -> LResult {
     Ok(pack)
 }
 
+/// C `xfindpackage`: also returns a live package given as itself.
 pub fn find_package(it: &mut Interp, args: &[Value]) -> LResult {
     let name = one(args)?;
     Ok(it.package_arg(name).unwrap_or(Value::Nil))
+}
+
+/// `(find-symbol name [package])`: the symbol and its status, as INTERN.
+pub fn find_symbol(it: &mut Interp, args: &[Value]) -> LResult {
+    let mut a = Args::new(args);
+    let name = string_arg(it, a.next()?)?;
+    let pack = match a.opt() {
+        Some(p) => it.package_arg(p)?,
+        None => it.package_arg(it.current_package_value())?,
+    };
+    a.done()?;
+    let found = it.find_symbol(&name, pack);
+    let status = status_key(it, found);
+    let sym = found.symbol().unwrap_or(Value::Nil);
+    Ok(it.set_values(vec![sym, status]))
+}
+
+fn status_key(it: &mut Interp, found: Found) -> Value {
+    match found {
+        Found::Internal(_) => it.enter(":INTERNAL"),
+        Found::External(_) => it.enter(":EXTERNAL"),
+        Found::Inherited(_) => it.enter(":INHERITED"),
+        Found::Missing => Value::Nil,
+    }
+}
+
+pub fn unintern(it: &mut Interp, args: &[Value]) -> LResult {
+    let mut a = Args::new(args);
+    let sym = symbol_arg(it, a.next()?)?;
+    let pack = match a.opt() {
+        Some(p) => it.package_arg(p)?,
+        None => it.package_arg(it.current_package_value())?,
+    };
+    a.done()?;
+    let r = it.unintern(sym, pack);
+    Ok(bool_val(it, r))
+}
+
+fn pack1(it: &Interp, args: &[Value]) -> LResult {
+    it.package_arg(one(args)?)
+}
+
+pub fn package_use_list(it: &mut Interp, args: &[Value]) -> LResult {
+    let p = pack1(it, args)?;
+    let l = it.package(p).unwrap().uses.clone();
+    Ok(it.list(&l))
+}
+
+pub fn package_used_by_list(it: &mut Interp, args: &[Value]) -> LResult {
+    let p = pack1(it, args)?;
+    let l = it.package(p).unwrap().used_by.clone();
+    Ok(it.list(&l))
+}
+
+pub fn package_shadowing_symbols(it: &mut Interp, args: &[Value]) -> LResult {
+    let p = pack1(it, args)?;
+    let l = it.package(p).unwrap().shadowing.clone();
+    Ok(it.list(&l))
+}
+
+pub fn package_nicknames(it: &mut Interp, args: &[Value]) -> LResult {
+    let p = pack1(it, args)?;
+    let names = it.package(p).unwrap().names[1..].to_vec();
+    let strs: Vec<Value> = names.iter().map(|n| it.make_string(n)).collect();
+    Ok(it.list(&strs))
+}
+
+/// `(package-obarray package [external])`: a vector of HSIZE (199) buckets,
+/// placed with the C symbol hash. ponytail: a fresh copy, not the live table.
+pub fn package_obarray(it: &mut Interp, args: &[Value]) -> LResult {
+    let mut a = Args::new(args);
+    let p = it.package_arg(a.next()?)?;
+    let external = a.opt().is_none_or(|v| !v.is_nil());
+    a.done()?;
+    const HSIZE: usize = 199;
+    let mut buckets = vec![Value::Nil; HSIZE];
+    for sym in it.package_symbols(p, external) {
+        let i = super::hash::hash_name(it.symbol_name(sym), HSIZE);
+        buckets[i] = it.cons(sym, buckets[i]);
+    }
+    Ok(it.heap.alloc(Obj::Vector(buckets)))
+}
+
+pub fn package_valid_p(it: &mut Interp, args: &[Value]) -> LResult {
+    let p = one(args)?;
+    let ok = it.package(p).is_some_and(|p| !p.names.is_empty());
+    Ok(bool_val(it, ok))
+}
+
+/// C `xlistallpackages`: oldest first.
+pub fn list_all_packages(it: &mut Interp, args: &[Value]) -> LResult {
+    super::nargs(args, 0)?;
+    let l = it.packages.clone();
+    Ok(it.list(&l))
+}
+
+pub fn delete_package(it: &mut Interp, args: &[Value]) -> LResult {
+    let p = pack1(it, args)?;
+    if p == it.xlisp_pack || p == it.keyword_pack {
+        return Ok(Value::Nil);
+    }
+    if p == it.current_package_value() {
+        return crate::value::fail("can't delete the current package");
+    }
+    let used_by = it.package(p).unwrap().used_by.clone();
+    if !used_by.is_empty() {
+        let l = it.list(&used_by);
+        return error("package is used", l);
+    }
+    it.delete_package(p);
+    Ok(it.s.t)
+}
+
+/// `(rename-package package name [nicknames])`; the system packages keep their name.
+pub fn rename_package(it: &mut Interp, args: &[Value]) -> LResult {
+    let mut a = Args::new(args);
+    let p = it.package_arg(a.next()?)?;
+    let name_v = a.next()?;
+    let mut name = name_arg(it, name_v)?;
+    let nicks = match a.opt() {
+        Some(l) => super::list_arg(it, l)?,
+        None => Value::Nil,
+    };
+    a.done()?;
+    if p == it.xlisp_pack || p == it.keyword_pack || p == it.user_pack {
+        name = it.package_name(p).to_vec();
+    }
+    if it.find_package(&name).is_some_and(|q| q != p) {
+        return error("packages already exists", name_v);
+    }
+    let nicks = nicknames(it, nicks, p)?;
+    it.package_mut(p).unwrap().names = std::iter::once(name).chain(nicks).collect();
+    Ok(p)
+}
+
+pub fn find_all_symbols(it: &mut Interp, args: &[Value]) -> LResult {
+    let name = name_arg(it, one(args)?)?;
+    let mut found: Vec<Value> = Vec::new();
+    // C walks the package list newest first.
+    for p in it.packages.clone().into_iter().rev() {
+        if let Some(s) = it.find_symbol(&name, p).symbol()
+            && !found.contains(&s)
+        {
+            found.push(s);
+        }
+    }
+    found.reverse(); // C pushes onto the front
+    Ok(it.list(&found))
 }
 
 pub fn package_name(it: &mut Interp, args: &[Value]) -> LResult {

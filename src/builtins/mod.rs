@@ -4,6 +4,7 @@
 //! A `Subr` gets its evaluated arguments (kept rooted on the stack by the
 //! caller); an `FSubr` (special form) gets the unevaluated argument list.
 
+pub mod hash;
 mod list;
 mod seq;
 mod string;
@@ -184,6 +185,33 @@ pub static TABLE: &[Builtin] = &[
     subr("EXPORT", sym::export),
     subr("FIND-PACKAGE", sym::find_package),
     subr("PACKAGE-NAME", sym::package_name),
+    subr("MAKE-PACKAGE", sym::make_package),
+    subr("UNEXPORT", sym::unexport),
+    subr("IMPORT", sym::import),
+    subr("USE-PACKAGE", sym::use_package),
+    subr("UNUSE-PACKAGE", sym::unuse_package),
+    subr("PACKAGE-USE-LIST", sym::package_use_list),
+    subr("PACKAGE-USED-BY-LIST", sym::package_used_by_list),
+    subr("PACKAGE-SHADOWING-SYMBOLS", sym::package_shadowing_symbols),
+    subr("PACKAGE-NICKNAMES", sym::package_nicknames),
+    subr("PACKAGE-OBARRAY", sym::package_obarray),
+    subr("PACKAGE-VALID-P", sym::package_valid_p),
+    subr("LIST-ALL-PACKAGES", sym::list_all_packages),
+    subr("UNINTERN", sym::unintern),
+    subr("SHADOW", sym::shadow),
+    subr("SHADOWING-IMPORT", sym::shadowing_import),
+    subr("FIND-SYMBOL", sym::find_symbol).mv(),
+    subr("DELETE-PACKAGE", sym::delete_package),
+    subr("RENAME-PACKAGE", sym::rename_package),
+    subr("FIND-ALL-SYMBOLS", sym::find_all_symbols),
+    // hash tables
+    subr("HASH", hash::hash),
+    subr("GETHASH", hash::gethash).mv(),
+    subr("REMHASH", hash::remhash),
+    subr("MAKE-HASH-TABLE", hash::make_hash_table),
+    subr("CLRHASH", hash::clrhash),
+    subr("MAPHASH", hash::maphash),
+    subr("HASH-TABLE-COUNT", hash::hash_table_count),
     // lists (C xllist.c)
     subr("CAR", list::car),
     subr("CDR", list::cdr),
@@ -453,6 +481,19 @@ impl Interp {
                 self.set_function(sym, f);
             }
         }
+        // C `xlinit`: synonyms share the subr.
+        for (alias, name) in [
+            ("FIRST", "CAR"),
+            ("SECOND", "CADR"),
+            ("THIRD", "CADDR"),
+            ("FOURTH", "CADDDR"),
+            ("REST", "CDR"),
+        ] {
+            let f = self.enter(name);
+            let f = self.function(f);
+            let sym = self.enter(alias);
+            self.set_function(sym, f);
+        }
     }
 }
 
@@ -704,6 +745,7 @@ fn type_of(it: &mut Interp, args: &[Value]) -> LResult {
             Obj::Bignum(_) => "BIGNUM",
             Obj::Ratio(_) => "RATIO",
             Obj::Complex(..) => "COMPLEX",
+            Obj::Struct(items) => return Ok(items[0]),
             Obj::Free => return Ok(Value::Nil),
         },
     };

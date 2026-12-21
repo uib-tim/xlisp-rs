@@ -45,11 +45,13 @@ impl Interp {
             match self.heap.get(v).unwrap() {
                 Obj::Cons(a, d) => work.extend([*a, *d]),
                 Obj::Symbol(s) => work.extend([s.value, s.function, s.plist, s.package]),
-                Obj::Vector(items) => work.extend_from_slice(items),
+                Obj::Vector(items) | Obj::Struct(items) => work.extend_from_slice(items),
                 Obj::Package(p) => {
                     work.extend(p.internal.values());
                     work.extend(p.external.values());
                     work.extend_from_slice(&p.uses);
+                    work.extend_from_slice(&p.used_by);
+                    work.extend_from_slice(&p.shadowing);
                 }
                 Obj::Closure(c) => {
                     work.extend([c.name, c.lambda, c.body, c.env, c.fenv]);
