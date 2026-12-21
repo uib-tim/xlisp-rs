@@ -352,6 +352,7 @@ impl Interp {
                 self.stdin.getc()
             }
             Some(Obj::Stream(Stream::Console)) => {
+                self.gfx.revert();
                 let _ = io::stdout().flush();
                 let fresh = self.stdin.at_line_end();
                 let c = self.stdin.getc();
@@ -388,6 +389,7 @@ impl Interp {
 
     /// C `xlflush`: discard pending console input after an error.
     pub fn flush_input(&mut self) {
+        self.gfx.flush();
         self.stdin.flush();
     }
 
@@ -435,8 +437,12 @@ impl Interp {
                     }
                     out.push(c);
                 }
-                let _ = io::stdout().flush();
-                let _ = io::stderr().write_all(&out);
+                if self.gfx.out {
+                    out.iter().for_each(|&c| self.gfx.putc(c));
+                } else {
+                    let _ = io::stdout().flush();
+                    let _ = io::stderr().write_all(&out);
+                }
                 // The partial line is the prompt for line editing.
                 let mut line = self.console_line.borrow_mut();
                 match out.iter().rposition(|&c| c == b'\n') {

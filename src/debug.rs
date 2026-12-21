@@ -53,6 +53,7 @@ impl Interp {
         let Unwind::Error { msg, arg } = e else {
             return e;
         };
+        self.gfx.revert();
         if self.value(self.s.breakenable).is_nil() {
             return Unwind::Error { msg, arg };
         }
@@ -74,6 +75,7 @@ impl Interp {
         arg: Option<Value>,
         cflag: bool,
     ) -> LResult<()> {
+        self.gfx.revert();
         self.err_print(hdr, cmsg, msg, arg);
         if self.batch {
             fatal("uncaught error");
@@ -90,6 +92,7 @@ impl Interp {
         }
         self.debug_level += 1;
         let r = loop {
+            self.gfx.revert();
             // C: "PKG 1> " in a break loop, "PKG> " at the top level.
             let mut prompt = self.package_prompt();
             if !prompt.is_empty() {
