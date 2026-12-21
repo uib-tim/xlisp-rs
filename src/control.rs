@@ -1102,24 +1102,3 @@ pub fn time(it: &mut Interp, mut args: Value) -> LResult {
     Ok(v)
 }
 
-/// C `xtoplevel`: back to the top level.
-pub fn top_level(it: &mut Interp, args: &[Value]) -> LResult {
-    crate::builtins::nargs(args, 0)?;
-    let dbg = it.std_stream("*DEBUG-IO*");
-    it.put(dbg, b"[ back to top level ]\n");
-    Err(Unwind::TopLevel)
-}
-
-/// C `xlcleanup`. ponytail: no break loops yet, so this also goes to the top level.
-pub fn clean_up(it: &mut Interp, args: &[Value]) -> LResult {
-    crate::builtins::nargs(args, 0)?;
-    let dbg = it.std_stream("*DEBUG-IO*");
-    it.put(dbg, b"[ back to previous break level ]\n");
-    Err(Unwind::TopLevel)
-}
-
-/// C `xlcontinue`: only meaningful in a break loop.
-pub fn continue_(_: &mut Interp, args: &[Value]) -> LResult {
-    crate::builtins::nargs(args, 0)?;
-    fail("not in a break loop")
-}

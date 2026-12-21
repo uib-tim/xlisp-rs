@@ -120,9 +120,22 @@ pub static TABLE: &[Builtin] = &[
     subr("GET-INTERNAL-RUN-TIME", internal_run_time),
     subr("GET-INTERNAL-REAL-TIME", internal_real_time),
     subr("MAKE-RANDOM-STATE", n::make_random_state),
-    subr("TOP-LEVEL", c::top_level),
-    subr("CLEAN-UP", c::clean_up),
-    subr("CONTINUE", c::continue_),
+    subr("TOP-LEVEL", crate::debug::top_level),
+    subr("CLEAN-UP", crate::debug::clean_up),
+    subr("CONTINUE", crate::debug::continue_),
+    subr("BREAK", crate::debug::break_),
+    subr("CERROR", crate::debug::cerror),
+    subr("BAKTRACE", crate::debug::baktrace),
+    subr("PPRINT", crate::printer::pprint).mv(),
+    subr("EVALHOOK", crate::debug::evalhook),
+    subr("APPLYHOOK", crate::debug::applyhook),
+    subr("TOP-LEVEL-LOOP", crate::debug::top_level_loop),
+    subr("RESET-SYSTEM", crate::debug::reset_system),
+    subr("SET-STACK-MARK", crate::debug::set_stack_mark),
+    subr("DRIBBLE", io_::dribble),
+    subr("PEEK", crate::debug::no_memory_access),
+    subr("POKE", crate::debug::no_memory_access),
+    subr("ADDRESS-OF", crate::debug::no_memory_access),
     subr("GENERIC", generic),
     fsubr("DEFSTRUCT", crate::structs::defstruct),
     subr("%STRUCT-TYPE-P", crate::structs::struct_type_p),
@@ -190,8 +203,11 @@ pub static TABLE: &[Builtin] = &[
     subr("MACROEXPAND", macroexpand).mv(),
     subr("MACROEXPAND-1", macroexpand_1).mv(),
     subr("GET-LAMBDA-EXPRESSION", get_lambda_expression),
-    subr("ERROR", error_),
-    subr("GC", gc),
+    subr("ERROR", crate::debug::error_),
+    subr("GC", crate::gc::gc),
+    subr("ROOM", crate::gc::room),
+    subr("EXPAND", crate::gc::expand),
+    subr("ALLOC", crate::gc::alloc),
     subr("TYPE-OF", type_of),
     subr("EXIT", exit),
     // symbols and packages
@@ -456,6 +472,8 @@ pub static TABLE: &[Builtin] = &[
     subr("TRUENAME", io_::truename),
     subr("DELETE-FILE", io_::delete_file),
     subr("SYSTEM", io_::system),
+    subr("POPEN", io_::popen),
+    subr("PCLOSE", io_::pclose),
     subr("PRINT", io_::print),
     subr("PRIN1", io_::prin1),
     subr("PRINC", io_::princ),
@@ -786,23 +804,6 @@ fn get_lambda_expression(it: &mut Interp, args: &[Value]) -> LResult {
 }
 
 /// C `xerror`: `(error "message" [arg])`.
-fn error_(it: &mut Interp, args: &[Value]) -> LResult {
-    let mut a = Args::new(args);
-    let msg = string_arg(it, a.next()?)?;
-    let arg = a.opt();
-    a.done()?;
-    Err(Unwind::Error {
-        msg: String::from_utf8_lossy(&msg).into_owned(),
-        arg,
-    })
-}
-
-fn gc(it: &mut Interp, args: &[Value]) -> LResult {
-    nargs(args, 0)?;
-    it.gc();
-    Ok(Value::Nil)
-}
-
 /// C `xtype`.
 fn type_of(it: &mut Interp, args: &[Value]) -> LResult {
     let v = one(args)?;

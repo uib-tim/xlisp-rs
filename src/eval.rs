@@ -9,6 +9,7 @@
 use std::rc::Rc;
 
 use crate::builtins::{Kind, TABLE};
+use crate::debug::Frame;
 use crate::interp::{Ctx, Interp};
 use crate::object::Slot;
 use crate::value::{Closure, KeyParam, LResult, Obj, Params, Unwind, Value, error, fail};
@@ -20,8 +21,17 @@ pub const MAX_DEPTH: usize = 120_000;
 pub const STACK_SIZE: usize = 1024 * 1024 * 1024;
 
 impl Interp {
-    /// C `xleval`.
+    /// C `xleval`: calls `*EVALHOOK*` when it is set.
     pub fn eval(&mut self, form: Value) -> LResult {
+        let hook = self.value(self.s.evalhook);
+        if !matches!(hook, Value::Nil | Value::Unbound) {
+            return self.eval_hook(hook, form);
+        }
+        self.eval_nohook(form)
+    }
+
+    /// C `xlxeval`: evaluate without `*EVALHOOK*`.
+    pub fn eval_nohook(&mut self, form: Value) -> LResult {
         match self.heap.get(form) {
             Some(Obj::Cons(..)) => self.eval_form(form),
             Some(Obj::Symbol(_)) => {
@@ -53,17 +63,52 @@ impl Interp {
         r
     }
 
-    /// C `evform`.
+    /// C `evalhook`: `(hook form (env . fenv))` with both hooks bound to NIL.
+    fn eval_hook(&mut self, hook: Value, form: Value) -> LResult {
+        self.scoped(|it| {
+            it.stack.extend([hook, form]);
+            let env = it.cons(it.env, it.fenv);
+            it.stack.push(env);
+            it.dyn_bind(it.s.evalhook, Value::Nil);
+            it.dyn_bind(it.s.applyhook, Value::Nil);
+            it.apply(hook, &[form, env])
+        })
+    }
+
+    /// C `applyhook`: `(hook fun evaluated-args)` with both hooks bound to NIL.
+    /// The arguments are evaluated with the hooks still in place.
+    fn apply_hook(&mut self, hook: Value, fun: Value, args: Value) -> LResult {
+        self.scoped(|it| {
+            it.stack.push(hook);
+            let argv = it.eval_args(args)?;
+            let list = it.list(&argv);
+            it.stack.push(list);
+            it.dyn_bind(it.s.evalhook, Value::Nil);
+            it.dyn_bind(it.s.applyhook, Value::Nil);
+            it.apply(hook, &[fun, list])
+        })
+    }
+
+    /// C `evform`. An error is signalled here (see debug.rs), while the
+    /// environment and the call frames of the failing form are still in place.
     fn eval_form(&mut self, form: Value) -> LResult {
         if self.depth >= MAX_DEPTH {
             return fail("evaluation stack overflow");
         }
         let sp = self.stack.len();
+        let fl = self.frames.len();
         self.stack.push(form);
-        self.safe_point();
+        if let Err(e) = self.safe_point() {
+            self.stack.truncate(sp);
+            return Err(e);
+        }
         self.depth += 1;
-        let r = self.eval_form_inner(form);
+        let r = match self.eval_form_inner(form) {
+            Err(e @ Unwind::Error { .. }) => Err(self.signal(e)),
+            r => r,
+        };
         self.depth -= 1;
+        self.frames.truncate(fl);
         self.stack.truncate(sp);
         r
     }
@@ -88,6 +133,8 @@ impl Interp {
         let traced = self.is_symbol(head) && self.is_traced(head);
         // The function cell could be redefined while the arguments are evaluated.
         self.stack.push(fun);
+        let ahook = self.value(self.s.applyhook);
+        let ahook = (!matches!(ahook, Value::Nil | Value::Unbound)).then_some(ahook);
         match self.heap.get(fun) {
             Some(Obj::Subr(id)) => {
                 let b = &TABLE[*id as usize];
@@ -95,11 +142,16 @@ impl Interp {
                     Kind::FSubr(f) => {
                         // C: forms like PROGN start with one NIL result.
                         self.results = None;
+                        self.frames.push(Frame::List { fun, args });
                         f(self, args)
+                    }
+                    Kind::Subr(_) if ahook.is_some() => {
+                        return self.apply_hook(ahook.unwrap(), fun, args);
                     }
                     Kind::Subr(f) => {
                         let mv = b.mv;
                         let argv = self.eval_args(args)?;
+                        self.push_frame(fun, argv.len());
                         if traced {
                             self.trace_enter(head, &argv)?;
                         }
@@ -130,8 +182,10 @@ impl Interp {
                 }
                 self.eval(expansion)
             }
+            Some(Obj::Closure(_)) if ahook.is_some() => self.apply_hook(ahook.unwrap(), fun, args),
             Some(Obj::Closure(_)) => {
                 let argv = self.eval_args(args)?;
+                self.push_frame(fun, argv.len());
                 if traced {
                     self.trace_enter(head, &argv)?;
                     let v = self.call_closure(fun, &argv)?;
@@ -214,6 +268,12 @@ impl Interp {
         Ok(v)
     }
 
+    /// Record a call whose `argc` arguments are the top of the stack.
+    fn push_frame(&mut self, fun: Value, argc: usize) {
+        let base = self.stack.len() - argc;
+        self.frames.push(Frame::Args { fun, base, argc });
+    }
+
     /// Evaluate arguments, leaving them on the stack (rooted) and returning a copy.
     fn eval_args(&mut self, mut args: Value) -> LResult<Vec<Value>> {
         let base = self.stack.len();
@@ -240,9 +300,12 @@ impl Interp {
             Some(&Obj::Subr(id)) => match TABLE[id as usize].kind {
                 Kind::Subr(f) => {
                     let id = id as usize;
-                    let sp = self.stack.len();
+                    let (sp, fl) = (self.stack.len(), self.frames.len());
                     self.stack.push(fun);
+                    self.stack.extend_from_slice(args);
+                    self.push_frame(fun, args.len());
                     let r = f(self, args);
+                    self.frames.truncate(fl);
                     self.stack.truncate(sp);
                     if !TABLE[id].mv && r.is_ok() {
                         self.results = None;
@@ -251,7 +314,16 @@ impl Interp {
                 }
                 Kind::FSubr(_) => error("bad function", fun),
             },
-            Some(Obj::Closure(c)) if !c.is_macro => self.call_closure(fun, args),
+            Some(Obj::Closure(c)) if !c.is_macro => {
+                let (sp, fl) = (self.stack.len(), self.frames.len());
+                self.stack.push(fun);
+                self.stack.extend_from_slice(args);
+                self.push_frame(fun, args.len());
+                let r = self.call_closure(fun, args);
+                self.frames.truncate(fl);
+                self.stack.truncate(sp);
+                r
+            }
             _ => error("bad function", fun),
         }
     }
@@ -792,7 +864,7 @@ pub fn unwind_values(u: &Unwind) -> Vec<Value> {
         Unwind::Throw { tag, val } => vec![*tag, *val],
         Unwind::Return { val, .. } => vec![*val],
         Unwind::Go { tag, .. } => vec![*tag],
-        Unwind::TopLevel => Vec::new(),
+        Unwind::TopLevel | Unwind::CleanUp | Unwind::Continue | Unwind::BrkLevel => Vec::new(),
     }
 }
 

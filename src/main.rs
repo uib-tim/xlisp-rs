@@ -2,6 +2,7 @@
 
 mod builtins;
 mod control;
+mod debug;
 mod eval;
 mod format;
 mod gc;
@@ -85,9 +86,16 @@ fn run() -> i32 {
     let cl = it.enter("*COMMAND-LINE*");
     it.set_value(cl, line);
 
+    it.batch = opts.batch;
     // C: an error during startup goes to the top level (or the break loop).
     let r = it.load("init.lsp", true, false);
-    toplevel_error(&mut it, r, opts.batch);
+    toplevel_error(&mut it, r);
+    // C: then the functions on *STARTUP-FUNCTIONS* (L. Tierney).
+    let sf = it.enter("*STARTUP-FUNCTIONS*");
+    let funs = it.value(sf);
+    let funs = it.list_items(funs);
+    let r = funs.into_iter().try_for_each(|f| it.apply(f, &[]).map(|_| ()));
+    toplevel_error(&mut it, r);
     let lfa = it.enter("*LOAD-FILE-ARGUMENTS*");
     if !it.value(lfa).is_nil() {
         for f in &opts.files {
@@ -99,27 +107,31 @@ fn run() -> i32 {
                     value::error("can't load file", name)
                 }
             });
-            if toplevel_error(&mut it, r.map(|_| true), opts.batch) {
+            if toplevel_error(&mut it, r) {
                 break;
             }
         }
     }
-    repl(&mut it, opts.batch);
-    0
+    // C main loop: call *TOP-LEVEL-LOOP* (TOP-LEVEL-LOOP, which exits at end of input).
+    let tll = it.enter("*TOP-LEVEL-LOOP*");
+    loop {
+        let r = match it.value(tll) {
+            Value::Unbound => it.toplevel_loop(),
+            f => it.apply(f, &[]),
+        };
+        toplevel_error(&mut it, r);
+    }
 }
 
-/// Report an error that reached the top level; true if there was one.
-fn toplevel_error<T>(it: &mut Interp, r: LResult<T>, batch: bool) -> bool {
+/// Back at the top level after a non-local exit; true if there was one.
+/// An error is reported (in batch mode it ends the program, C `xlbrklevel`).
+fn toplevel_error<T>(it: &mut Interp, r: LResult<T>) -> bool {
     let Err(e) = r else { return false };
-    if !matches!(e, Unwind::TopLevel) {
+    if matches!(e, Unwind::Error { .. } | Unwind::Throw { .. } | Unwind::Return { .. } | Unwind::Go { .. }) {
         it.print_error(&e);
-    }
-    if batch && !matches!(e, Unwind::TopLevel) {
-        // C `xlfatal("uncaught error")`.
-        println!("error: uncaught error");
-        use std::io::Write;
-        let _ = std::io::stdout().flush();
-        std::process::exit(0);
+        if it.batch {
+            debug::fatal("uncaught error");
+        }
     }
     it.reset();
     for name in ["*EVALHOOK*", "*APPLYHOOK*"] {
@@ -130,49 +142,6 @@ fn toplevel_error<T>(it: &mut Interp, r: LResult<T>, batch: bool) -> bool {
         it.flush_input();
     }
     true
-}
-
-/// C `toplevelloop`: read, evaluate, print.
-fn repl(it: &mut Interp, batch: bool) {
-    loop {
-        if it.stdin_tty {
-            let mut prompt = Vec::new();
-            if let Some(p) = it.current_package().filter(|&p| p != it.user_pack) {
-                prompt.extend_from_slice(it.package_name(p));
-            }
-            prompt.extend_from_slice(b"> ");
-            let dbg = it.std_stream("*DEBUG-IO*");
-            it.put(dbg, &prompt);
-        }
-        let input = it.std_stream("*STANDARD-INPUT*");
-        let r = it.read(input).and_then(|expr| match expr {
-            None => Ok(None),
-            Some(expr) => it.eval_toplevel(expr).map(Some),
-        });
-        match r {
-            Ok(None) => return,
-            Ok(Some(v)) => {
-                // C: every value on its own line; none for (values).
-                let vals = it.values_of(v);
-                let out = it.std_stream("*STANDARD-OUTPUT*");
-                let sp = it.stack.len();
-                it.stack.extend_from_slice(&vals);
-                let r = vals.into_iter().try_for_each(|v| {
-                    it.fresh_line(out);
-                    it.print_to(out, v, true)?;
-                    it.put(out, b"\n");
-                    Ok(())
-                });
-                it.stack.truncate(sp);
-                if r.is_err() {
-                    toplevel_error(it, r, batch);
-                }
-            }
-            Err(e) => {
-                toplevel_error(it, Err::<(), Unwind>(e), batch);
-            }
-        }
-    }
 }
 
 #[cfg(test)]

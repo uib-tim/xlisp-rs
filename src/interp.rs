@@ -44,6 +44,8 @@ pub struct Syms {
     pub gethash: Value,
     pub features: Value,
     pub breakenable: Value,
+    pub evalhook: Value,
+    pub applyhook: Value,
     pub displace_macros: Value,
     pub gensym_counter: Value,
     /// SETF places (C `s_car` & co.) and the DEFSETF properties `*SETF*`, `*SETF-LAMBDA*`.
@@ -141,6 +143,17 @@ pub struct Interp {
     pub trace_indent: usize,
     /// C `*PRESERVE-WHITESPACE*`: set by READ-PRESERVING-WHITESPACE.
     pub read_pw: bool,
+    /// C `gccalls`, and `anodes` (only reported by ROOM).
+    pub gc_count: i64,
+    pub alloc_nodes: i64,
+    /// C `tfp`: the DRIBBLE transcript, a copy of console input and output.
+    pub transcript: Option<std::fs::File>,
+    /// C `xldebug`: break loop nesting.
+    pub debug_level: usize,
+    /// `-b`: an error that would enter a break loop ends the program (C `batchmode`).
+    pub batch: bool,
+    /// Call frames for BAKTRACE (C `xlfp` chain), innermost last.
+    pub frames: Vec<crate::debug::Frame>,
 }
 
 impl Interp {
@@ -165,6 +178,12 @@ impl Interp {
             print_pending: Default::default(),
             trace_indent: 0,
             read_pw: false,
+            debug_level: 0,
+            transcript: None,
+            gc_count: 0,
+            alloc_nodes: 2000,
+            batch: false,
+            frames: Vec::new(),
             gc_threshold: crate::gc::MIN_THRESHOLD,
             gc_stress: std::env::var_os("XLISP_GC_STRESS").is_some(),
             stdin: Input::new(io::stdin().lock()),
@@ -224,6 +243,8 @@ impl Interp {
             gethash: self.enter("GETHASH"),
             features: self.enter("*FEATURES*"),
             breakenable: self.enter("*BREAKENABLE*"),
+            evalhook: self.enter("*EVALHOOK*"),
+            applyhook: self.enter("*APPLYHOOK*"),
             displace_macros: self.enter("*DISPLACE-MACROS*"),
             gensym_counter: self.enter("*GENSYM-COUNTER*"),
             car: self.enter("CAR"),
@@ -344,6 +365,8 @@ impl Interp {
         self.depth = 0;
         self.results = None;
         self.trace_indent = 0;
+        self.debug_level = 0;
+        self.frames.clear();
     }
 
     /// All values of an evaluation that returned `v`.
