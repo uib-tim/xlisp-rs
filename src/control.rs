@@ -1101,4 +1101,3 @@ pub fn time(it: &mut Interp, mut args: Value) -> LResult {
     it.results = saved;
     Ok(v)
 }
-

@@ -6,6 +6,7 @@ mod debug;
 mod eval;
 mod format;
 mod gc;
+mod image;
 mod interp;
 mod io;
 mod number;
@@ -36,6 +37,10 @@ struct Options {
     verbose: bool,
     /// `-b`: an uncaught error ends the program (C `batchmode`).
     batch: bool,
+    /// `-tname`: transcript file (DRIBBLE).
+    transcript: Option<String>,
+    /// Workspace restored at startup: `xlisp.wks`, `-wname`, none with `-w`.
+    workspace: Option<String>,
     files: Vec<String>,
 }
 
@@ -43,6 +48,8 @@ fn options(args: &[String]) -> Result<Options, i32> {
     let mut o = Options {
         verbose: false,
         batch: false,
+        transcript: None,
+        workspace: Some("xlisp.wks".into()),
         files: Vec::new(),
     };
     for a in &args[1..] {
@@ -53,14 +60,16 @@ fn options(args: &[String]) -> Result<Options, i32> {
         match switch.chars().next().map(|c| c.to_ascii_lowercase()) {
             Some('v') => o.verbose = true,
             Some('b') => o.batch = true,
-            // ponytail: transcript files (DRIBBLE) and workspaces come later (milestones 7, 8).
-            Some('t' | 'w') => {}
+            Some('t') => o.transcript = Some(switch[1..].to_string()),
+            Some('w') => o.workspace = Some(switch[1..].to_string()).filter(|w| !w.is_empty()),
             Some('?') => {
                 eprintln!(
                     "Valid Arguments:\n\t-?\tThis help\n\
                      \t-tfname\tOpen transcript (dribble) file fname\n\
                      \t-v\tLoad verbosely\n\
                      \t-b\tBatch mode (non-interactive)\n\
+                     \t-w\tDon't restore from xlisp.wks\n\
+                     \t-wfname\tRestore from fname\n\
                      \tfname\tLoad file fname"
                 );
                 return Err(1);
@@ -81,20 +90,39 @@ fn run() -> i32 {
     if it.stdin_tty {
         eprintln!("XLISP-PLUS version {}", env!("CARGO_PKG_VERSION"));
     }
+
+    it.batch = opts.batch;
+    if let Some(t) = &opts.transcript {
+        it.transcript = std::fs::File::create(t).ok();
+        if it.transcript.is_none() {
+            println!("error: can't open transcript file: \"{t}\"");
+        }
+    }
+    // C `xlinit`: a restored workspace replaces init.lsp.
+    let image = opts
+        .workspace
+        .as_deref()
+        .and_then(|w| Interp::read_image(&image::startup_name(Some(w))).ok());
+    let restored = match image {
+        Some(img) => it.install_image(img).is_ok(),
+        None => false,
+    };
     let line: Vec<Value> = args.iter().map(|a| it.make_string(a.as_bytes())).collect();
     let line = it.list(&line);
     let cl = it.enter("*COMMAND-LINE*");
     it.set_value(cl, line);
-
-    it.batch = opts.batch;
-    // C: an error during startup goes to the top level (or the break loop).
-    let r = it.load("init.lsp", true, false);
-    toplevel_error(&mut it, r);
+    if !restored {
+        // C: an error during startup goes to the top level (or the break loop).
+        let r = it.load("init.lsp", true, false);
+        toplevel_error(&mut it, r);
+    }
     // C: then the functions on *STARTUP-FUNCTIONS* (L. Tierney).
     let sf = it.enter("*STARTUP-FUNCTIONS*");
     let funs = it.value(sf);
     let funs = it.list_items(funs);
-    let r = funs.into_iter().try_for_each(|f| it.apply(f, &[]).map(|_| ()));
+    let r = funs
+        .into_iter()
+        .try_for_each(|f| it.apply(f, &[]).map(|_| ()));
     toplevel_error(&mut it, r);
     let lfa = it.enter("*LOAD-FILE-ARGUMENTS*");
     if !it.value(lfa).is_nil() {
@@ -127,7 +155,16 @@ fn run() -> i32 {
 /// An error is reported (in batch mode it ends the program, C `xlbrklevel`).
 fn toplevel_error<T>(it: &mut Interp, r: LResult<T>) -> bool {
     let Err(e) = r else { return false };
-    if matches!(e, Unwind::Error { .. } | Unwind::Throw { .. } | Unwind::Return { .. } | Unwind::Go { .. }) {
+    if let Some(img) = it.pending_image.take() {
+        // RESTORE: the old workspace is gone; nothing here holds its values.
+        if let Err(e) = it.install_image(img) {
+            it.print_error(&e);
+        }
+    }
+    if matches!(
+        e,
+        Unwind::Error { .. } | Unwind::Throw { .. } | Unwind::Return { .. } | Unwind::Go { .. }
+    ) {
         it.print_error(&e);
         if it.batch {
             debug::fatal("uncaught error");

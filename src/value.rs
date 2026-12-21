@@ -249,6 +249,27 @@ impl Heap {
         self.objs.len()
     }
 
+    /// The object in slot `i`, free or not (SAVE).
+    pub fn slot(&self, i: usize) -> &Obj {
+        &self.objs[i]
+    }
+
+    pub fn get_slot(&self, i: usize) -> Option<&Obj> {
+        self.objs.get(i)
+    }
+
+    /// A heap with these slots (RESTORE).
+    pub fn from_objs(objs: Vec<Obj>) -> Heap {
+        let free = (0..objs.len() as u32)
+            .filter(|&i| matches!(objs[i as usize], Obj::Free))
+            .collect();
+        Heap {
+            objs,
+            free,
+            allocated: 0,
+        }
+    }
+
     /// Free slots (C `nfree`).
     pub fn free_count(&self) -> usize {
         self.free.len()
@@ -271,6 +292,10 @@ impl Heap {
 }
 
 /// Heap index of an object value.
+pub fn from_index(i: usize) -> Value {
+    Value::Obj(Ref(i as u32))
+}
+
 pub fn index(v: Value) -> Option<usize> {
     match v {
         Value::Obj(Ref(i)) => Some(i as usize),

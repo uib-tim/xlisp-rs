@@ -7,10 +7,10 @@
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::rc::Rc;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, IsTerminal, Read, Seek, SeekFrom, Write};
 use std::path::Path;
+use std::rc::Rc;
 
 use crate::interp::Interp;
 use crate::value::{LResult, Obj, Unwind, Value};
@@ -73,7 +73,12 @@ pub struct LineEditor {
 impl LineEditor {
     pub fn new(prompt: Rc<RefCell<Vec<u8>>>) -> Option<Self> {
         let ed = rustyline::DefaultEditor::new().ok()?;
-        Some(LineEditor { ed, prompt, buf: Vec::new(), pos: 0 })
+        Some(LineEditor {
+            ed,
+            prompt,
+            buf: Vec::new(),
+            pos: 0,
+        })
     }
 }
 
@@ -575,7 +580,11 @@ pub fn stream_arg(it: &mut Interp, v: Option<Value>, output: bool) -> LResult {
             crate::value::error("can't read write-only file stream", v)
         }
         Some(Obj::Stream(Stream::Pipe(p))) if output != p.input.is_none() => {
-            let msg = if output { "can't write read-only file stream" } else { "can't read write-only file stream" };
+            let msg = if output {
+                "can't write read-only file stream"
+            } else {
+                "can't read write-only file stream"
+            };
             crate::value::error(msg, v)
         }
         Some(Obj::Stream(_)) => Ok(v),
@@ -796,7 +805,7 @@ pub fn load(it: &mut Interp, args: &[Value]) -> LResult {
 // --- file streams (C xlfio.c, FILETABLE parts of osxstuff.c) ---
 
 /// C `xlgetfname`: a string or a symbol's name.
-fn file_name(it: &Interp, v: Value) -> LResult<String> {
+pub fn file_name(it: &Interp, v: Value) -> LResult<String> {
     match it.heap.get(v) {
         Some(Obj::Str(s)) => Ok(String::from_utf8_lossy(s).into_owned()),
         Some(Obj::Stream(Stream::Disk(d))) => Ok(d.name.clone()),
@@ -1199,7 +1208,12 @@ pub fn popen(it: &mut Interp, args: &[Value]) -> LResult {
     };
     let input = child.stdout.take().map(|o| Input::new(BufReader::new(o)));
     let name = truename_of(&cmd);
-    let pipe = Pipe { child, input, name, col: 0 };
+    let pipe = Pipe {
+        child,
+        input,
+        name,
+        col: 0,
+    };
     Ok(it.heap.alloc(Obj::Stream(Stream::Pipe(Box::new(pipe)))))
 }
 
