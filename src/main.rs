@@ -151,10 +151,14 @@ fn repl(it: &mut Interp, batch: bool) {
         match r {
             Ok(None) => return,
             Ok(Some(v)) => {
+                // C: every value on its own line; none for (values).
+                let vals = it.values_of(v);
                 let out = it.std_stream("*STANDARD-OUTPUT*");
-                it.fresh_line(out);
-                it.print_to(out, v, true);
-                it.put(out, b"\n");
+                for v in vals {
+                    it.fresh_line(out);
+                    it.print_to(out, v, true);
+                    it.put(out, b"\n");
+                }
             }
             Err(e) => {
                 toplevel_error(it, Err::<(), Unwind>(e), batch);

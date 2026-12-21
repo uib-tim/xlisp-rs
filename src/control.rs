@@ -256,6 +256,7 @@ pub fn cond(it: &mut Interp, mut args: Value) -> LResult {
             return if it.is_cons(body) {
                 it.eval_body(body)
             } else {
+                it.results = None;
                 Ok(test)
             };
         }
@@ -328,6 +329,10 @@ pub fn and(it: &mut Interp, mut args: Value) -> LResult {
             break;
         }
     }
+    if more(it, args) {
+        // C: only the last form passes on its values.
+        it.results = None;
+    }
     Ok(val)
 }
 
@@ -339,6 +344,9 @@ pub fn or(it: &mut Interp, mut args: Value) -> LResult {
         if !val.is_nil() {
             break;
         }
+    }
+    if more(it, args) {
+        it.results = None;
     }
     Ok(val)
 }
@@ -707,10 +715,77 @@ pub fn unwind_protect(it: &mut Interp, mut args: Value) -> LResult {
         Ok(v) => it.stack.push(*v),
         Err(u) => it.stack.extend(unwind_values(u)),
     }
+    // C saves the values of the protected form while cleaning up.
+    let results = it.results.take();
+    it.stack.extend(results.iter().flatten());
     let cleanup = it.eval_body(args);
     it.stack.truncate(sp);
     cleanup?;
+    it.results = results;
     r
+}
+
+// --- multiple values (C xvalues, xmulvalcall, xmulvalprog1, xnthvalue) ---
+
+/// C MULVALLIMIT.
+const MAX_VALUES: usize = 128;
+
+pub fn values(it: &mut Interp, args: &[Value]) -> LResult {
+    if args.len() > MAX_VALUES {
+        return fail("too many values ");
+    }
+    Ok(it.set_values(args.to_vec()))
+}
+
+/// `(multiple-value-call fun form...)`: apply `fun` to all values of the forms.
+pub fn multiple_value_call(it: &mut Interp, mut args: Value) -> LResult {
+    let sp = it.stack.len();
+    let fun = arg(it, &mut args)?;
+    let fun = it.eval(fun)?;
+    it.stack.push(fun);
+    let base = it.stack.len();
+    while more(it, args) {
+        let form = arg(it, &mut args)?;
+        let v = it.eval(form)?;
+        let vals = it.values_of(v);
+        it.stack.extend(vals);
+    }
+    let argv = it.stack[base..].to_vec();
+    let r = it.apply(fun, &argv);
+    it.stack.truncate(sp);
+    r
+}
+
+/// `(multiple-value-prog1 form...)`: all values of the first form.
+pub fn multiple_value_prog1(it: &mut Interp, mut args: Value) -> LResult {
+    if !more(it, args) {
+        return Ok(Value::Nil);
+    }
+    let first = arg(it, &mut args)?;
+    let v = it.eval(first)?;
+    let vals = it.values_of(v);
+    let sp = it.stack.len();
+    it.stack.extend(&vals);
+    let r = it.eval_body(args);
+    it.stack.truncate(sp);
+    r?;
+    Ok(it.set_values(vals))
+}
+
+/// `(nth-value n form)`. As in C, `n` is not evaluated: it must be a fixnum.
+pub fn nth_value(it: &mut Interp, mut args: Value) -> LResult {
+    let n = arg(it, &mut args)?;
+    let Value::Fixnum(n) = n else {
+        return error("bad argument type", n);
+    };
+    let form = arg(it, &mut args)?;
+    last(it, args)?;
+    let v = it.eval(form)?;
+    let vals = it.values_of(v);
+    Ok(usize::try_from(n)
+        .ok()
+        .and_then(|n| vals.get(n).copied())
+        .unwrap_or(Value::Nil))
 }
 
 /// C `xerrset`: `(errset expr [print-flag])` returns `(value)`, or NIL after an error.

@@ -31,6 +31,7 @@ impl Interp {
         let mut work: Vec<Value> = self.packages.clone();
         work.extend_from_slice(&self.stack);
         work.extend([self.env, self.fenv, self.denv]);
+        work.extend(self.results.iter().flatten());
         work.extend(self.contexts.iter().filter_map(|c| match c {
             Ctx::Catch(tag) => Some(*tag),
             _ => None,
