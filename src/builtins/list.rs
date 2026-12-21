@@ -180,6 +180,16 @@ pub struct Test {
 impl Test {
     pub fn parse(it: &mut Interp, a: &mut Args) -> LResult<Test> {
         let [test, test_not, key] = a.keys(it, [":TEST", ":TEST-NOT", ":KEY"])?;
+        Ok(Test::new(it, test, test_not, key))
+    }
+
+    /// From the values of `:test`, `:test-not` and `:key` (C `xltest`, `xlkey`).
+    pub fn new(
+        it: &mut Interp,
+        test: Option<Value>,
+        test_not: Option<Value>,
+        key: Option<Value>,
+    ) -> Test {
         let (fun, want) = match (test, test_not) {
             (Some(f), _) => (Some(f), true),
             (None, Some(f)) => (Some(f), false),
@@ -187,11 +197,11 @@ impl Test {
         };
         let eql = it.enter("EQL");
         let eql = it.function(eql);
-        Ok(Test {
+        Test {
             fun: fun.filter(|&f| f != eql),
             want,
             key: key.filter(|k| !k.is_nil()),
-        })
+        }
     }
 
     /// C `dotest2`: the key applies to the second argument only.
