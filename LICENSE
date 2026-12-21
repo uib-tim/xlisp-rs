@@ -1,0 +1,19 @@
+xlisp-rs is a Rust port of XLISP-PLUS 3.05 and inherits its licence terms.
+
+XLISP-PLUS is distributed for NON-COMMERCIAL OR EDUCATIONAL USE ONLY.
+
+Original notices (from src_c/sources/xlisp.h and xlisp.c):
+
+  xlisp - a small subset of lisp
+  Copyright (c) 1985, 1987, by David Michael Betz
+  All Rights Reserved
+  Permission is granted for unrestricted non-commercial use
+
+  Public Domain contributors to this modified distribution:
+  Tom Almy, Mikael Pettersson, Neal Holtz, Johnny Greenblatt,
+  Ken Whedbee, Blake McBride, Pete Yadlowsky, Hume Smith,
+  Wolfgang Kechel, and Richard Zidlicky
+
+  Portions of this code from XLISP-STAT Copyright (c) 1988, Luke Tierney
+
+XLISP-PLUS home page: https://almy.us/xlisp.html

@@ -1,6 +1,10 @@
 [package]
-name = "xlisp-rs"
+name = "xlisp"
 version = "0.1.0"
 edition = "2024"
+description = "XLISP-PLUS 3.05 Lisp interpreter, ported to Rust"
+repository = "https://github.com/uib-tim/xlisp-rs"
+license-file = "LICENSE"
+readme = "README.md"
 
 [dependencies]
