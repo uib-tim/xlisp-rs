@@ -32,7 +32,7 @@ Keep one Rust module per C area so behaviour can be compared side by side:
 | `xlprin.c`, `xlpp.c` | `printer.rs` | Printer, `*print-*` variables, pretty print |
 | `xlfio.c`, `xlio.c` | `io.rs`, `format.rs` | Streams, files, FORMAT |
 | `xlmath*.c`, `xlbignum.c` | `number.rs` | Fixnum, flonum, bignum, ratio, complex |
-| `xllist.c`, `xlseq.c`, `xlstr.c`, `xlbfun.c`, `xlsubr.c` | `builtins/*.rs` | Built-in functions |
+| `xllist.c`, `xlseq.c`, `xlstr.c`, `xlbfun.c`, `xlsubr.c` | `builtins/*.rs` | Built-in functions (subrs get evaluated, rooted args) |
 | `xlsym.c` | `symbol.rs` | Symbols, packages |
 | `xlglob.c`, `xlinit.c` | `interp.rs` | `Interp` state, well-known symbols, startup |
 | `xlobj.c` | `object.rs` | Object system (Class, Object, `send`) |
@@ -47,9 +47,11 @@ Skip entirely: DOS/OS2/Amiga/BeOS stuff files, `gccasm.s`, makefiles, Borland/Wi
 
 ## Design rules
 
-- **Values**: `Value` is a small `Copy` enum/handle (index into a heap arena), not `Rc<RefCell<..>>`. Lisp data is cyclic; refcounting leaks. GC is a tracing mark & sweep like `xldmem.c`, with roots = global symbols + interpreter stacks.
-- **Non-local exits** (errors, THROW, RETURN-FROM, GO, `top-level`, `clean-up`): propagate as `Result<Value, Unwind>`. No panics or `longjmp`-style tricks for control flow. UNWIND-PROTECT must run cleanups on every `Unwind`.
-- **Recursion depth**: honour the C limits (`EDEPTH`/`ADEPTH` in `xlisp.h`) and raise a Lisp error ("evaluation stack overflow") instead of overflowing the Rust stack. Run the interpreter on a thread with a large explicit stack (`std::thread::Builder::stack_size`).
+- **Values**: `Value` is a small `Copy` enum/handle (index into a heap arena), not `Rc<RefCell<..>>`. Lisp data is cyclic; refcounting leaks. GC is a tracing mark & sweep like `xldmem.c` (`gc.rs`).
+- **GC rule** (read `gc.rs` before writing code that evaluates): collection only happens at safe points (start of EVAL of a form), never inside an allocation. **A `Value` held in a Rust local across anything that can evaluate Lisp code (`eval`, `apply`, a subr that calls them) must be rooted, usually by pushing it on `it.stack`.** Subrs get their arguments already rooted. Run `XLISP_GC_STRESS=1 cargo test` to collect at every safe point; a missing root then shows up as a wrong result or a "use of freed object" panic.
+- **Dynamic state**: constructs that change `env`/`fenv`/dynamic bindings/stack use `it.scoped(|it| ...)`, which restores them on every exit, normal or not.
+- **Non-local exits** (errors, THROW, RETURN-FROM, GO, `top-level`, `clean-up`): propagate as `Result<Value, Unwind>`. No panics or `longjmp`-style tricks for control flow. THROW/RETURN/GO check their target exists before unwinding (like C). UNWIND-PROTECT must run cleanups on every `Unwind`.
+- **Recursion depth**: `eval::MAX_DEPTH` (120 000 nested EVALs, like C `EDEPTH` on 64-bit Unix) raises "evaluation stack overflow" instead of overflowing the Rust stack. The interpreter runs on a thread with `eval::STACK_SIZE` (1 GiB, reserved, not committed); tests that evaluate must use it too.
 - **Compile options**: implement the feature set enabled by default in `xlisp.h` for OS X/Linux (PACKAGES, MULVALS, BIGNUMS, COMPLX, LEXBIND, KEYARG, HASHFCNS, SETS, REDUCE, etc.). No Cargo feature flags for them; they are always on.
 - **Case**: reader upcases symbols by default (`READTABLECASE`); printer output must match the C version byte for byte where tests check it.
 - **Text files**: ignore `\r` when reading (files may be CRLF). Path search uses the `XLPATH` environment variable, like the C version.

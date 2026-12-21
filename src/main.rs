@@ -1,5 +1,9 @@
 //! xlisp: XLISP-PLUS 3.05 in Rust (C: xlisp.c).
 
+mod builtins;
+mod control;
+mod eval;
+mod gc;
 mod interp;
 mod printer;
 mod reader;
@@ -15,9 +19,6 @@ use value::Unwind;
 const BANNER: &str = "XLISP-PLUS version 3.05\n\
 Portions Copyright (c) 1988, by David Betz.\n\
 Modified by Thomas Almy and others.";
-
-/// Interpreter thread stack: deep recursion must hit XLISP's own limits, not the OS stack.
-const STACK_SIZE: usize = 256 * 1024 * 1024;
 
 /// Console output with column tracking, for FRESH-LINE behaviour (C `lposition`).
 struct Console {
@@ -50,13 +51,13 @@ impl Console {
 
 fn main() {
     let repl = std::thread::Builder::new()
-        .stack_size(STACK_SIZE)
+        .stack_size(eval::STACK_SIZE)
         .spawn(repl)
         .expect("cannot start interpreter thread");
     std::process::exit(repl.join().unwrap_or(1));
 }
 
-/// C `toplevelloop`. Milestone 1: read and print, no evaluation yet.
+/// C `toplevelloop`: read, evaluate, print.
 fn repl() -> i32 {
     let mut it = Interp::new();
     let interactive = io::stdin().is_terminal();
@@ -78,9 +79,13 @@ fn repl() -> i32 {
         if interactive {
             con.col = 0; // the user's Enter ended the line
         }
-        match result {
+        let result = match result {
             Ok(None) => return 0,
-            Ok(Some(v)) => {
+            Ok(Some(expr)) => it.eval_toplevel(expr),
+            Err(e) => Err(e),
+        };
+        match result {
+            Ok(v) => {
                 con.fresh_line(false);
                 let mut out = it.print_to_vec(v, true);
                 out.push(b'\n');
@@ -88,6 +93,7 @@ fn repl() -> i32 {
             }
             Err(e) => {
                 print_error(&it, &mut con, &e);
+                it.reset();
                 if interactive {
                     inp.flush_line();
                 }
@@ -98,12 +104,16 @@ fn repl() -> i32 {
 
 /// C `xlerrprint`: "error: <message> - <argument>".
 fn print_error(it: &Interp, con: &mut Console, e: &Unwind) {
-    let Unwind::Error { msg, arg } = e;
+    let (msg, arg) = match e {
+        Unwind::Error { msg, arg } => (msg.as_str(), *arg),
+        // THROW, RETURN-FROM and GO check their target first, so these can't escape.
+        _ => ("non-local exit escaped to top level", None),
+    };
     con.fresh_line(true);
     let mut out = format!("error: {msg}").into_bytes();
     if let Some(arg) = arg {
         out.extend_from_slice(b" - ");
-        it.print(*arg, true, &mut out);
+        it.print(arg, true, &mut out);
     }
     out.push(b'\n');
     con.write(&out, true);
@@ -126,6 +136,7 @@ mod tests {
                 Err(Unwind::Error { msg, .. }) => {
                     out.extend_from_slice(format!("<{msg}>").as_bytes())
                 }
+                Err(e) => panic!("reader can't exit non-locally: {e:?}"),
             }
             out.push(b' ');
         }
