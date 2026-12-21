@@ -7,7 +7,7 @@ Status: **early development** — nothing runs yet.
 ## Platforms
 
 - Windows (x86_64)
-- Linux (x86_64)
+- Linux (x86_64, aarch64)
 - macOS Intel (x86_64)
 - macOS Apple Silicon (aarch64)
 

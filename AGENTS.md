@@ -1,7 +1,7 @@
 # AGENTS.md — xlisp-rs
 
 Port of **XLISP-PLUS 3.05** (Tom Almy, based on David Betz's XLISP 2.1) from C to Rust.
-Targets: Windows x86_64, Linux x86_64, macOS Intel (x86_64), macOS Apple Silicon (aarch64).
+Targets: Windows x86_64, Linux x86_64 and aarch64, macOS Intel (x86_64), macOS Apple Silicon (aarch64).
 
 Goal: a single `xlisp` binary that runs the original Lisp files in `req/lsp/` **unchanged**
 and passes the original regression tests in `req/lsp/verify/`.
@@ -71,8 +71,8 @@ Integration tests (in `tests/`) run the binary with `XLPATH=req/lsp` and:
 
 Before considering a change done: `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test`.
 
-Cross-platform check (CI matrix, GitHub Actions):
-`x86_64-unknown-linux-gnu`, `x86_64-pc-windows-msvc`, `x86_64-apple-darwin`, `aarch64-apple-darwin`.
+Cross-platform check: `.github/workflows/ci.yml` runs lint on Linux and `cargo test` on
+`ubuntu-latest`, `windows-latest`, `macos-latest` (ARM) and `macos-15-intel`.
 
 ## Distribution & install
 
@@ -81,7 +81,7 @@ Foundry-style install, with no hand-written install scripts or release workflow:
 1. **Cargo**: binary crate named `xlisp` (`[[bin]] name = "xlisp"`).
 2. **GitHub**: `https://github.com/uib-tim/xlisp-rs`.
 3. **[dist](https://opensource.axo.dev/cargo-dist/)** (cargo-dist): run `dist init` once and choose:
-   - targets: `x86_64-unknown-linux-gnu`, `x86_64-pc-windows-msvc`, `x86_64-apple-darwin`, `aarch64-apple-darwin`
+   - targets: `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `x86_64-pc-windows-msvc`, `x86_64-apple-darwin`, `aarch64-apple-darwin`
    - installers: `shell` (Linux/macOS) and `powershell` (Windows)
    - `install-updater = true`: installs an `xlisp-update` command next to `xlisp`
 4. **GitHub Actions**: `dist init` generates `.github/workflows/release.yml`. Do not edit it by hand: change `dist-workspace.toml` and run `dist generate`. The CI test matrix (`ci.yml`) is a separate workflow.
