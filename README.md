@@ -11,7 +11,27 @@ Status: **early development** — nothing runs yet.
 - macOS Intel (x86_64)
 - macOS Apple Silicon (aarch64)
 
-## Build
+## Install
+
+Linux / macOS:
+
+```sh
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/uib-tim/xlisp-rs/releases/latest/download/xlisp-installer.sh | sh
+```
+
+Windows (PowerShell):
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/uib-tim/xlisp-rs/releases/latest/download/xlisp-installer.ps1 | iex"
+```
+
+Update to the latest version:
+
+```sh
+xlisp-update
+```
+
+## Build from source
 
 Requires a stable Rust toolchain ([rustup.rs](https://rustup.rs)).
 
@@ -21,7 +41,7 @@ cargo build --release
 ./target/release/xlisp file.lsp   # load a file
 ```
 
-Set `XLPATH` to the folder with the Lisp runtime files (`req/lsp`) so `init.lsp` and `require` find them.
+The Lisp runtime files are built into the binary. To use your own copies, set `XLPATH` to their folder (for example `req/lsp`).
 
 ## Repository contents
 

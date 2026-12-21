@@ -74,6 +74,29 @@ Before considering a change done: `cargo fmt --check`, `cargo clippy -- -D warni
 Cross-platform check (CI matrix, GitHub Actions):
 `x86_64-unknown-linux-gnu`, `x86_64-pc-windows-msvc`, `x86_64-apple-darwin`, `aarch64-apple-darwin`.
 
+## Distribution & install
+
+Foundry-style install, with no hand-written install scripts or release workflow:
+
+1. **Cargo**: binary crate named `xlisp` (`[[bin]] name = "xlisp"`).
+2. **GitHub**: `https://github.com/uib-tim/xlisp-rs`.
+3. **[dist](https://opensource.axo.dev/cargo-dist/)** (cargo-dist): run `dist init` once and choose:
+   - targets: `x86_64-unknown-linux-gnu`, `x86_64-pc-windows-msvc`, `x86_64-apple-darwin`, `aarch64-apple-darwin`
+   - installers: `shell` (Linux/macOS) and `powershell` (Windows)
+   - `install-updater = true`: installs an `xlisp-update` command next to `xlisp`
+4. **GitHub Actions**: `dist init` generates `.github/workflows/release.yml`. Do not edit it by hand: change `dist-workspace.toml` and run `dist generate`. The CI test matrix (`ci.yml`) is a separate workflow.
+5. **Release**: bump `version` in `Cargo.toml`, then `git tag vX.Y.Z && git push --tags`. dist builds all targets, creates the GitHub Release and uploads binaries + installers.
+6. **Install** (URLs are served by GitHub Releases, so no domain is needed):
+   ```sh
+   curl --proto '=https' --tlsv1.2 -LsSf https://github.com/uib-tim/xlisp-rs/releases/latest/download/xlisp-installer.sh | sh
+   ```
+   ```powershell
+   powershell -ExecutionPolicy Bypass -c "irm https://github.com/uib-tim/xlisp-rs/releases/latest/download/xlisp-installer.ps1 | iex"
+   ```
+7. **Update**: `xlisp-update` (dist's built-in updater, the equivalent of `foundryup`). Do not write a custom updater.
+
+The Lisp runtime files (`req/lsp/*.lsp`) must ship with the binary: embed them with `include_str!` so the installed `xlisp` works without `XLPATH`. `XLPATH`, when set, takes priority over the embedded copies.
+
 ## Milestones
 
 Work in this order; each milestone ends with tests passing.
