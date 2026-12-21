@@ -2,7 +2,7 @@
 
 use crate::value::{Heap, Obj, Package, Symbol, Value};
 
-/// Well-known symbols (C `s_*` and `k_*` globals).
+/// Well-known symbols (C `s_*`, `k_*` and `lk_*` globals).
 #[derive(Default)]
 pub struct Syms {
     pub t: Value,
@@ -11,6 +11,8 @@ pub struct Syms {
     pub backquote: Value,
     pub comma: Value,
     pub comma_at: Value,
+    pub lambda: Value,
+    pub macro_: Value,
     pub dot: Value,
     pub and: Value,
     pub or: Value,
@@ -24,6 +26,10 @@ pub struct Syms {
     pub read_suppress: Value,
     pub read_base: Value,
     pub features: Value,
+    /// REPL history variables: `-`, `+ ++ +++`, `* ** ***`.
+    pub minus: Value,
+    pub plus: [Value; 3],
+    pub star: [Value; 3],
     pub k_wspace: Value,
     pub k_const: Value,
     pub k_nmacro: Value,
@@ -35,6 +41,29 @@ pub struct Syms {
     pub k_preserve: Value,
     pub k_invert: Value,
     pub k_capitalize: Value,
+    pub k_allow_other_keys: Value,
+    pub lk_optional: Value,
+    pub lk_rest: Value,
+    pub lk_key: Value,
+    pub lk_allow_other_keys: Value,
+    pub lk_aux: Value,
+}
+
+/// Dynamic context that a non-local exit can target (C `CONTXT` flags).
+#[derive(Clone, Copy)]
+pub enum Ctx {
+    Catch(Value),
+    Block(i64),
+    Tagbody(i64),
+}
+
+/// State saved on entry to a construct and restored on exit, normal or not.
+pub struct Saved {
+    sp: usize,
+    env: Value,
+    fenv: Value,
+    denv: Value,
+    contexts: usize,
 }
 
 pub struct Interp {
@@ -44,6 +73,21 @@ pub struct Interp {
     pub keyword_pack: Value,
     pub user_pack: Value,
     pub s: Syms,
+    /// GC root stack: values that Rust code holds across evaluation (see gc.rs).
+    pub stack: Vec<Value>,
+    /// Lexical variable environment: list of frames, each a list of `(sym . value)`.
+    pub env: Value,
+    /// Lexical function environment (FLET, LABELS, MACROLET).
+    pub fenv: Value,
+    /// Dynamic bindings: list of `(sym . previous value)`, undone by `unbind_to`.
+    pub denv: Value,
+    pub contexts: Vec<Ctx>,
+    pub next_id: i64,
+    /// Current EVAL nesting, limited by `MAX_DEPTH`.
+    pub depth: usize,
+    pub gc_threshold: usize,
+    /// Collect at every safe point (env XLISP_GC_STRESS): finds missing GC roots.
+    pub gc_stress: bool,
 }
 
 impl Interp {
@@ -55,10 +99,20 @@ impl Interp {
             keyword_pack: Value::Nil,
             user_pack: Value::Nil,
             s: Syms::default(),
+            stack: Vec::new(),
+            env: Value::Nil,
+            fenv: Value::Nil,
+            denv: Value::Nil,
+            contexts: Vec::new(),
+            next_id: 0,
+            depth: 0,
+            gc_threshold: crate::gc::MIN_THRESHOLD,
+            gc_stress: std::env::var_os("XLISP_GC_STRESS").is_some(),
         };
         it.init_packages();
         it.init_symbols();
         it.init_readtable();
+        it.init_builtins();
         it
     }
 
@@ -73,6 +127,8 @@ impl Interp {
             backquote: self.enter("BACKQUOTE"),
             comma: self.enter("COMMA"),
             comma_at: self.enter("COMMA-AT"),
+            lambda: self.enter("LAMBDA"),
+            macro_: self.enter("MACRO"),
             dot: self.enter("."),
             and: self.enter("AND"),
             or: self.enter("OR"),
@@ -86,6 +142,9 @@ impl Interp {
             read_suppress: self.enter("*READ-SUPPRESS*"),
             read_base: self.enter("*READ-BASE*"),
             features: self.enter("*FEATURES*"),
+            minus: self.enter("-"),
+            plus: [self.enter("+"), self.enter("++"), self.enter("+++")],
+            star: [self.enter("*"), self.enter("**"), self.enter("***")],
             k_wspace: self.enter(":WHITE-SPACE"),
             k_const: self.enter(":CONSTITUENT"),
             k_nmacro: self.enter(":NMACRO"),
@@ -97,20 +156,89 @@ impl Interp {
             k_preserve: self.enter(":PRESERVE"),
             k_invert: self.enter(":INVERT"),
             k_capitalize: self.enter(":CAPITALIZE"),
+            k_allow_other_keys: self.enter(":ALLOW-OTHER-KEYS"),
+            lk_optional: self.enter("&OPTIONAL"),
+            lk_rest: self.enter("&REST"),
+            lk_key: self.enter("&KEY"),
+            lk_allow_other_keys: self.enter("&ALLOW-OTHER-KEYS"),
+            lk_aux: self.enter("&AUX"),
         };
-        for v in [
+        self.symbol_mut(t).unwrap().constant = true;
+        let mut specials = vec![
             s.print_level,
             s.print_length,
             s.read_suppress,
             s.read_base,
             s.features,
-        ] {
-            self.set_value(v, Value::Nil);
+            s.minus,
+        ];
+        specials.extend(s.plus);
+        specials.extend(s.star);
+        // C `setsvalue`: system variables are special.
+        for v in specials {
+            self.set_special(v, Value::Nil);
         }
-        self.set_value(s.print_case, s.k_upcase);
-        self.set_value(s.readtable_case, s.k_upcase);
-        self.set_value(s.package, self.user_pack);
+        self.set_special(s.print_case, s.k_upcase);
+        self.set_special(s.readtable_case, s.k_upcase);
+        self.set_special(s.package, self.user_pack);
+        self.set_special(s.readtable, Value::Nil);
         self.s = s;
+    }
+
+    fn set_special(&mut self, sym: Value, val: Value) {
+        self.set_value(sym, val);
+        self.symbol_mut(sym).unwrap().special = true;
+    }
+
+    // --- dynamic state ---
+
+    /// Save the dynamic state; pair with `restore`, also on error paths.
+    pub fn save(&mut self) -> Saved {
+        let saved = Saved {
+            sp: self.stack.len(),
+            env: self.env,
+            fenv: self.fenv,
+            denv: self.denv,
+            contexts: self.contexts.len(),
+        };
+        // Root the saved environments: they may be dropped from `env`/`fenv` meanwhile.
+        self.stack.push(self.env);
+        self.stack.push(self.fenv);
+        saved
+    }
+
+    pub fn restore(&mut self, saved: Saved) {
+        self.unbind_to(saved.denv);
+        self.env = saved.env;
+        self.fenv = saved.fenv;
+        self.stack.truncate(saved.sp);
+        self.contexts.truncate(saved.contexts);
+    }
+
+    /// Back to the top level after an error.
+    pub fn reset(&mut self) {
+        self.restore(Saved {
+            sp: 0,
+            env: Value::Nil,
+            fenv: Value::Nil,
+            denv: Value::Nil,
+            contexts: 0,
+        });
+        self.depth = 0;
+    }
+
+    /// C `xlunbind`: undo dynamic bindings made since `old`.
+    pub fn unbind_to(&mut self, old: Value) {
+        while self.denv != old && self.is_cons(self.denv) {
+            let b = self.car(self.denv);
+            self.set_value(self.car(b), self.cdr(b));
+            self.denv = self.cdr(self.denv);
+        }
+    }
+
+    pub fn new_id(&mut self) -> i64 {
+        self.next_id += 1;
+        self.next_id
     }
 
     // --- conses ---
@@ -121,6 +249,11 @@ impl Interp {
 
     pub fn is_cons(&self, v: Value) -> bool {
         matches!(self.heap.get(v), Some(Obj::Cons(..)))
+    }
+
+    /// C `listp`: NIL or a cons.
+    pub fn is_list(&self, v: Value) -> bool {
+        v.is_nil() || self.is_cons(v)
     }
 
     /// Unchecked CAR like the C macro: NIL for NIL, panics on a non-list (an interpreter bug).
@@ -140,6 +273,12 @@ impl Interp {
         }
     }
 
+    pub fn set_car(&mut self, v: Value, a: Value) {
+        if let Some(Obj::Cons(car, _)) = self.heap.get_mut(v) {
+            *car = a;
+        }
+    }
+
     pub fn set_cdr(&mut self, v: Value, d: Value) {
         if let Some(Obj::Cons(_, cdr)) = self.heap.get_mut(v) {
             *cdr = d;
@@ -152,6 +291,16 @@ impl Interp {
             .iter()
             .rev()
             .fold(Value::Nil, |acc, &x| self.cons(x, acc))
+    }
+
+    /// Elements of a list (stops at the first non-cons tail).
+    pub fn list_items(&self, mut list: Value) -> Vec<Value> {
+        let mut items = Vec::new();
+        while self.is_cons(list) {
+            items.push(self.car(list));
+            list = self.cdr(list);
+        }
+        items
     }
 
     /// C `is_member` (EQ test).
@@ -184,8 +333,19 @@ impl Interp {
 
     // --- symbols ---
 
+    pub fn is_symbol(&self, v: Value) -> bool {
+        v.is_nil() || matches!(self.heap.get(v), Some(Obj::Symbol(_)))
+    }
+
     pub fn symbol(&self, v: Value) -> Option<&Symbol> {
         match self.heap.get(v) {
+            Some(Obj::Symbol(s)) => Some(s),
+            _ => None,
+        }
+    }
+
+    pub fn symbol_mut(&mut self, v: Value) -> Option<&mut Symbol> {
+        match self.heap.get_mut(v) {
             Some(Obj::Symbol(s)) => Some(s),
             _ => None,
         }
@@ -215,9 +375,29 @@ impl Interp {
     }
 
     pub fn set_value(&mut self, sym: Value, val: Value) {
-        if let Some(Obj::Symbol(s)) = self.heap.get_mut(sym) {
+        if let Some(s) = self.symbol_mut(sym) {
             s.value = val;
         }
+    }
+
+    /// Global function cell; `Value::Unbound` when undefined.
+    pub fn function(&self, sym: Value) -> Value {
+        self.symbol(sym).map_or(Value::Unbound, |s| s.function)
+    }
+
+    pub fn set_function(&mut self, sym: Value, val: Value) {
+        if let Some(s) = self.symbol_mut(sym) {
+            s.function = val;
+        }
+    }
+
+    pub fn is_special(&self, sym: Value) -> bool {
+        self.symbol(sym).is_some_and(|s| s.special)
+    }
+
+    /// NIL counts as a constant.
+    pub fn is_constant(&self, sym: Value) -> bool {
+        sym.is_nil() || self.symbol(sym).is_some_and(|s| s.constant)
     }
 
     pub fn package(&self, v: Value) -> Option<&Package> {
