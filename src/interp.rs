@@ -139,6 +139,8 @@ pub struct Interp {
     pub print_pending: std::cell::RefCell<Vec<(usize, Value, i64)>>,
     /// C `xltrcindent`: nesting of traced calls.
     pub trace_indent: usize,
+    /// C `*PRESERVE-WHITESPACE*`: set by READ-PRESERVING-WHITESPACE.
+    pub read_pw: bool,
 }
 
 impl Interp {
@@ -162,6 +164,7 @@ impl Interp {
             results: None,
             print_pending: Default::default(),
             trace_indent: 0,
+            read_pw: false,
             gc_threshold: crate::gc::MIN_THRESHOLD,
             gc_stress: std::env::var_os("XLISP_GC_STRESS").is_some(),
             stdin: Input::new(io::stdin().lock()),
