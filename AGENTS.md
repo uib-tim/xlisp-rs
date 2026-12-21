@@ -42,8 +42,9 @@ Keep one Rust module per C area so behaviour can be compared side by side:
 | `xlimage.c`, `dlimage.c` | `image.rs` (late) | SAVE/RESTORE workspace |
 | `xlsys.c`, `*stuff.c`, `unixprim.c` | `os.rs` | OS layer — the only place with `cfg(target_os)` |
 | `xlisp.c` | `main.rs` | CLI + REPL |
+| `GRAPHICS` parts of `osxstuff.c`/`linuxstuff.c`, `application.cpp`, `Grapher.cpp` | `graphics.rs` | xlispg graphics window (milestone 9) |
 
-Skip entirely: DOS/OS2/Amiga/BeOS stuff files, `gccasm.s`, makefiles, Borland/Windows GUI files, Qt graphics (`*.cpp`, `GRAPHICS` option).
+Skip entirely: DOS/OS2/Amiga/BeOS stuff files, `gccasm.s`, makefiles, Borland/Windows GUI files, the Qt C++ layer (`*.cpp`, `*.pro`: graphics are reimplemented in Rust, see milestone 9).
 
 ## Design rules
 
@@ -56,7 +57,7 @@ Skip entirely: DOS/OS2/Amiga/BeOS stuff files, `gccasm.s`, makefiles, Borland/Wi
 - **Case**: reader upcases symbols by default (`READTABLECASE`); printer output must match the C version byte for byte where tests check it.
 - **Text files**: ignore `\r` when reading (files may be CRLF). Path search uses the `XLPATH` environment variable, like the C version.
 - **Platform code** lives only in `os.rs` behind `cfg`. No `unsafe` outside it, and only if unavoidable.
-- **Dependencies**: std first. Acceptable: `num-bigint`/`num-rational`/`num-complex` for numerics, `rustyline` for line editing. Anything else needs a reason in the PR.
+- **Dependencies**: std first. Acceptable: `num-bigint`/`num-rational`/`num-complex` for numerics, `rustyline` for line editing, `minifb` for the graphics window. Anything else needs a reason in the PR.
 - Error messages and the REPL prompt (`> `, break levels `1> `) copy the C text so the Lisp files that inspect them keep working.
 - **Console = stderr**, as in the C Unix build (`ostputc` writes fd 2): prompts, `; loading`, errors and `*TERMINAL-IO*` go to stderr. `*STANDARD-OUTPUT*` is a stdout stream only when stdout is redirected (else the console); likewise `*STANDARD-INPUT*` for stdin (`io.rs`).
 
@@ -118,6 +119,14 @@ Work in this order; each milestone ends with tests passing.
 6. Object system → `verobj`, `classes.lsp`, `collections.lsp`, `vercol`.
 7. Files/streams → `verfiles`; `loop.lsp` → `looptest`.
 8. Debug/break loop, `step.lsp`, `pp.lsp`, `glos.lsp`; SAVE/RESTORE last (own image format; no compatibility with C `.wks` files).
+9. Graphics (the Qt build `xlispg`, behaviour of `osxstuff.c`/`linuxstuff.c` under `GRAPHICS`/`USEQT`) on every platform, Windows included:
+   `MODE COLOR MOVE DRAW MOVEREL DRAWREL DRAWRECT DRAWELLIPSE FONT BRUSH` in a window (`minifb`, drawing into our own pixel buffer),
+   `CLS GOTO-XY CLEOL` via ANSI sequences in text mode. Follow Unix, not the old Windows build:
+   - The graphics window is opened with `MODE` (e.g. `(mode 0 0 640 375)`), and also on any `MOVE`/`DRAW`; `MODE` 0–3 goes back to text mode.
+   - Text is positioned with `GOTO-XY` and also with `MOVE`/`MOVEREL`; in graphics mode printed text goes to the window.
+   - Drawing must be fast: refresh the window on `MODE`, on keyboard input and at the prompt, not after every primitive.
+   - The window lives on the main thread (macOS requirement); the interpreter already runs on its own thread.
+   Acceptance: `qt.lsp`, `turtle.lsp`, `spiro.lsp`, `qtblocks.lsp` run unchanged.
 
 ## Licence
 
