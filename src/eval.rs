@@ -91,6 +91,11 @@ impl Interp {
                 let items = self.list_items(args);
                 let expansion = self.call_closure(fun, &items)?;
                 self.stack.push(expansion);
+                if !self.value(self.s.displace_macros).is_nil() && self.is_cons(expansion) {
+                    // Replace the macro call in the source by its expansion.
+                    self.set_car(form, self.car(expansion));
+                    self.set_cdr(form, self.cdr(expansion));
+                }
                 self.eval(expansion)
             }
             Some(Obj::Closure(_)) => {
@@ -468,9 +473,54 @@ impl Interp {
         Ok(f)
     }
 
-    /// C `eql` (immediates compare by value, so EQ already is EQL).
+    /// C `xlxgetfunction`: like `get_fun` but `Unbound` instead of an error.
+    pub fn lookup_fun(&self, sym: Value) -> Value {
+        match self.lookup(sym, self.fenv) {
+            Some(b) => self.cdr(b),
+            None => self.function(sym),
+        }
+    }
+
+    /// C `macroexpand` on a form: the expansion, or `None` if it isn't a macro call.
+    pub fn macroexpand_1(&mut self, form: Value) -> LResult<Option<Value>> {
+        if !self.is_cons(form) || !self.is_symbol(self.car(form)) {
+            return Ok(None);
+        }
+        let fun = self.lookup_fun(self.car(form));
+        if !matches!(self.heap.get(fun), Some(Obj::Closure(c)) if c.is_macro) {
+            return Ok(None);
+        }
+        let sp = self.stack.len();
+        self.stack.extend([form, fun]);
+        let args = self.list_items(self.cdr(form));
+        let r = self.call_closure(fun, &args);
+        self.stack.truncate(sp);
+        r.map(Some)
+    }
+
+    /// C `xlexpandmacros`: expand until the form isn't a macro call.
+    pub fn macroexpand(&mut self, mut form: Value) -> LResult {
+        let sp = self.stack.len();
+        let r = loop {
+            match self.macroexpand_1(form) {
+                Ok(Some(f)) => {
+                    form = f;
+                    self.stack.push(f);
+                }
+                Ok(None) => break Ok(form),
+                Err(e) => break Err(e),
+            }
+        };
+        self.stack.truncate(sp);
+        r
+    }
+
+    /// C `eql`: EQ, or numbers of the same type and value.
     pub fn eql(&self, a: Value, b: Value) -> bool {
-        a == b
+        match (a, b) {
+            (Value::Flonum(x), Value::Flonum(y)) => x == y,
+            _ => a == b,
+        }
     }
 
     // --- BLOCK / RETURN-FROM, TAGBODY / GO, CATCH / THROW (C xljump.c) ---
@@ -626,7 +676,6 @@ impl Interp {
 #[cfg(test)]
 mod tests {
     use crate::interp::Interp;
-    use crate::reader::Input;
     use crate::value::Unwind;
 
     /// Evaluate each form; collect printed results (errors as `<message>`).
@@ -643,10 +692,13 @@ mod tests {
     fn run_on_this_thread(src: &str, stress: bool) -> String {
         let mut it = Interp::new();
         it.gc_stress = stress;
-        let mut inp = Input::from_bytes(src.as_bytes());
+        // Rooted as *STANDARD-INPUT*: the stack is reset after each error.
+        let inp = it.make_ustream(src.as_bytes());
+        let stdin = it.enter("*STANDARD-INPUT*");
+        it.set_value(stdin, inp);
         let mut out = Vec::new();
         loop {
-            let r = match it.read(&mut inp) {
+            let r = match it.read(inp) {
                 Ok(None) => break,
                 Ok(Some(form)) => it.eval_toplevel(form),
                 Err(e) => Err(e),
@@ -713,9 +765,12 @@ mod tests {
             ),
             "MK NIL 11 16"
         );
-        assert!(run("(lambda (x) x)").starts_with("#<Closure: #"));
-        assert!(run("#'car").starts_with("#<Subr-CAR: #"));
-        assert!(run("(defun named () 1) #'named").contains("#<Closure-NAMED: #"));
+        // Addresses differ under GC stress, so these are checked per mode.
+        for stress in [false, true] {
+            assert!(run_with("(lambda (x) x)", stress).starts_with("#<Closure: #"));
+            assert!(run_with("#'car", stress).starts_with("#<Subr-CAR: #"));
+            assert!(run_with("(defun named () 1) #'named", stress).contains("#<Closure-NAMED: #"));
+        }
         assert_eq!(
             run("((lambda (a b) (cons a b)) 1 2) (apply #'+ 1 2 '(3 4))"),
             "(1 . 2) 10"
@@ -856,5 +911,105 @@ mod tests {
     #[test]
     fn repl_history() {
         assert_eq!(run("(+ 1 2) * (car '(5)) ** -"), "3 3 5 3 -");
+    }
+
+    #[test]
+    fn list_builtins() {
+        assert_eq!(
+            run("(cadr '(1 2 3)) (list* 1 2 '(3)) (append '(1) '(2) 3) (reverse \"abc\")"),
+            "2 (1 2 3) (1 2 . 3) \"cba\""
+        );
+        assert_eq!(
+            run(
+                "(nth 1 '(a b)) (nthcdr 5 '(a)) (last '(1 2 3)) (butlast '(1 2 3)) (length #(1 2))"
+            ),
+            "B NIL (3) (1 2) 2"
+        );
+        assert_eq!(
+            run(
+                "(member 2 '(1 2 3)) (member \"b\" '(\"a\" \"b\") :test #'equal) \
+                 (assoc 'b '((a . 1) (b . 2))) (assoc 2 '((1 . a) (3 . b)) :key #'1+)"
+            ),
+            "(2 3) (\"b\") (B . 2) (1 . A)"
+        );
+        assert_eq!(
+            run("(mapcar #'+ '(1 2 3) '(10 20)) (mapcan #'list '(1 2)) \
+                 (maplist #'identity '(1 2)) (mapc #'1+ '(1))"),
+            "(11 22) (1 2) ((1 2) (2)) (1)"
+        );
+        assert_eq!(
+            run(
+                "(nconc (list 1) nil (list 2)) (nreverse (list 1 2 3)) (equal '(1 \"a\") '(1 \"a\"))"
+            ),
+            "(1 2) (3 2 1) T"
+        );
+    }
+
+    #[test]
+    fn setf_places() {
+        assert_eq!(
+            run("(setq l (list 1 2 3) v (make-array 2) s (string \"ab\")) \
+                 (setf (car l) 'a (nth 2 l) 'c) l (setf (aref v 1) 'x) v \
+                 (setf (aref s 0) #\\z) s (setf (get 'p 'k) 5) (get 'p 'k) (symbol-plist 'p)"),
+            "\"ab\" C (A 2 C) X #(NIL X) #\\z \"zb\" 5 5 (K 5)"
+        );
+        assert_eq!(
+            run(
+                "(defun set-first (l v) (rplaca l v) v) (putprop 'first2 'set-first '*setf*) \
+                 (defmacro first2 (l) `(car ,l)) (setq m (list 1 2)) (setf (first2 m) 9) m"
+            ),
+            "SET-FIRST SET-FIRST FIRST2 (1 2) 9 (9 2)"
+        );
+    }
+
+    #[test]
+    fn symbols_and_strings() {
+        assert_eq!(
+            run(
+                "(symbol-name 'abc) (boundp 'nope) (fboundp 'car) (gensym) (gensym \"X\") \
+                 (intern \"FOO\" \"KEYWORD\") (string-upcase \"aBc\" :start 1)"
+            ),
+            "\"ABC\" NIL T #:G1 #:X2 :FOO \"aBC\""
+        );
+        assert_eq!(
+            run(
+                "(concatenate 'string \"ab\" '(#\\c)) (subseq '(1 2 3) 1) (string< \"abc\" \"abd\") \
+                 (string= \"a\" \"a\") (string-trim \" \" \" x \") (char \"abc\" 2) (char-int #\\A) \
+                 (alphanumericp #\\M-C-@) (digit-char-p #\\7)"
+            ),
+            "\"abc\" (2 3) 2 T \"x\" #\\c 65 NIL 7"
+        );
+    }
+
+    #[test]
+    fn format_and_streams() {
+        assert_eq!(
+            run(
+                "(format nil \"~a ~s ~5d|~2,'0d|~:d\" \"a\" \"a\" 42 7 1234567) \
+                 (format nil \"~{~a~^, ~}~%~&x~10tY\" '(1 2 3)) (format nil \"~@{<~a>~}\" 1 2) \
+                 (format nil \"~:{~a=~a ~}\" '((a 1) (b 2))) (format nil \"~d item~:p\" 2)"
+            ),
+            "\"a \\\"a\\\"    42|07|1,234,567\" \"1, 2, 3\nx         Y\" \"<1><2>\" \"A=1 B=2 \" \"2 items\""
+        );
+        assert_eq!(
+            run(
+                "(progn (setq s (make-string-input-stream \"(a b) 12 xy\nz\")) t) (read s) (read s) \
+                 (read-char s) (read-line s) (read s) (read s nil 'eof) \
+                 (let ((o (make-string-output-stream))) (prin1 \"q\" o) (princ 5 o) (get-output-stream-string o))"
+            ),
+            "T (A B) 12 #\\x \"y\" Z EOF \"\\\"q\\\"5\""
+        );
+    }
+
+    #[test]
+    fn errset_macroexpand_and_displacement() {
+        assert_eq!(
+            run(
+                "(errset (car 1) nil) (errset 5) (defmacro m (x) `(+ ,x 1)) (macroexpand '(m 2)) \
+                 (setq *displace-macros* t) (setq f '(m 3)) (eval f) f"
+            ),
+            "NIL (5) M (+ 2 1) T (M 3) 4 (+ 3 1)"
+        );
+        assert_eq!(run("(error \"boom\" 7) (+ 1 1)"), "<boom> 2");
     }
 }

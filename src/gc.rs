@@ -54,7 +54,7 @@ impl Interp {
                     work.extend([c.name, c.lambda, c.body, c.env, c.fenv]);
                     work.extend(c.params.values());
                 }
-                Obj::Str(_) | Obj::Subr(_) | Obj::Free => {}
+                Obj::Str(_) | Obj::Subr(_) | Obj::Stream(_) | Obj::Free => {}
             }
         }
         let live = self.heap.sweep(&marks);

@@ -1,13 +1,20 @@
-//! Table of built-in functions (C: xlftab.c) and the functions themselves.
+//! Table of built-in functions (C: xlftab.c), argument helpers (C: xlsubr.c)
+//! and the evaluator-related built-ins (C: xlbfun.c, xlsys.c).
 //!
 //! A `Subr` gets its evaluated arguments (kept rooted on the stack by the
 //! caller); an `FSubr` (special form) gets the unevaluated argument list.
-//! ponytail: only the minimum to exercise the evaluator; milestone 3 fills
-//! in the rest and moves them into files per C module.
+
+mod list;
+mod string;
+mod sym;
 
 use crate::control as c;
+use crate::format;
 use crate::interp::Interp;
-use crate::value::{LResult, Obj, Value, error, fail};
+use crate::io as io_;
+use crate::number as n;
+use crate::reader::{RM_HASH, RM_SEMI};
+use crate::value::{LResult, Obj, Unwind, Value, error, fail};
 
 pub type SubrFn = fn(&mut Interp, &[Value]) -> LResult;
 pub type FSubrFn = fn(&mut Interp, Value) -> LResult;
@@ -38,28 +45,54 @@ const fn fsubr(name: &'static str, f: FSubrFn) -> Builtin {
     }
 }
 
-/// The reader dispatches these natively (see reader.rs); their ids must stay 0..=7.
-const READ_MACRO: Builtin = Builtin {
-    name: None,
-    kind: Kind::Subr(read_macro),
-};
+const fn read_macro(f: SubrFn) -> Builtin {
+    Builtin {
+        name: None,
+        kind: Kind::Subr(f),
+    }
+}
+
+/// Built-in read macros as functions of (stream char): they return a list of the value read, or NIL.
+macro_rules! rm_fns {
+    ($($name:ident = $id:expr),*) => {$(
+        fn $name(it: &mut Interp, args: &[Value]) -> LResult {
+            let (strm, _) = two(args)?;
+            match it.builtin_macro(strm, $id)? {
+                Some(v) => Ok(it.cons(v, Value::Nil)),
+                None => Ok(Value::Nil),
+            }
+        }
+    )*};
+}
+rm_fns!(
+    rm_hash = RM_HASH,
+    rm_quote = 1,
+    rm_dquote = 2,
+    rm_bquote = 3,
+    rm_comma = 4,
+    rm_lpar = 5,
+    rm_rpar = 6,
+    rm_semi = RM_SEMI
+);
 
 pub static TABLE: &[Builtin] = &[
-    READ_MACRO, // #
-    READ_MACRO, // '
-    READ_MACRO, // "
-    READ_MACRO, // `
-    READ_MACRO, // ,
-    READ_MACRO, // (
-    READ_MACRO, // )
-    READ_MACRO, // ;
-    // special forms
+    // The reader dispatches these natively (see reader.rs); their ids must stay 0..=7.
+    read_macro(rm_hash),
+    read_macro(rm_quote),
+    read_macro(rm_dquote),
+    read_macro(rm_bquote),
+    read_macro(rm_comma),
+    read_macro(rm_lpar),
+    read_macro(rm_rpar),
+    read_macro(rm_semi),
+    // special forms (C xlcont.c)
     fsubr("QUOTE", c::quote),
     fsubr("FUNCTION", c::function),
     fsubr("BACKQUOTE", c::backquote),
     fsubr("LAMBDA", c::lambda),
     fsubr("SETQ", c::setq),
     fsubr("PSETQ", c::psetq),
+    fsubr("SETF", c::setf),
     fsubr("DEFUN", c::defun),
     fsubr("DEFMACRO", c::defmacro),
     fsubr("DEFVAR", c::defvar),
@@ -96,37 +129,229 @@ pub static TABLE: &[Builtin] = &[
     fsubr("CATCH", c::catch),
     fsubr("THROW", c::throw),
     fsubr("UNWIND-PROTECT", c::unwind_protect),
-    // functions
+    fsubr("ERRSET", c::errset),
+    fsubr("IN-PACKAGE", sym::in_package),
+    // evaluation
     subr("EVAL", eval),
     subr("APPLY", apply),
     subr("FUNCALL", funcall),
+    subr("IDENTITY", identity),
+    subr("MACROEXPAND", macroexpand),
+    subr("MACROEXPAND-1", macroexpand_1),
+    subr("GET-LAMBDA-EXPRESSION", get_lambda_expression),
+    subr("ERROR", error_),
     subr("GC", gc),
-    subr("CONS", cons),
-    subr("CAR", car),
-    subr("CDR", cdr),
-    subr("LIST", list),
-    subr("RPLACA", rplaca),
-    subr("RPLACD", rplacd),
-    subr("EQ", eq),
-    subr("EQL", eql),
-    subr("NULL", null),
-    subr("NOT", null),
-    subr("ATOM", atom),
-    subr("CONSP", consp),
-    subr("SYMBOLP", symbolp),
-    subr("SET", set),
-    subr("SYMBOL-VALUE", symbol_value),
-    subr("SYMBOL-FUNCTION", symbol_function),
-    subr("+", add),
-    subr("-", sub),
-    subr("*", mul),
-    subr("1+", one_plus),
-    subr("1-", one_minus),
-    subr("=", num_eq),
-    subr("<", num_lt),
-    subr(">", num_gt),
-    subr("<=", num_le),
-    subr(">=", num_ge),
+    subr("TYPE-OF", type_of),
+    subr("EXIT", exit),
+    // symbols and packages
+    subr("SET", sym::set),
+    subr("SYMBOL-VALUE", sym::symbol_value),
+    subr("SYMBOL-FUNCTION", sym::symbol_function),
+    subr("SYMBOL-PLIST", sym::symbol_plist),
+    subr("SYMBOL-NAME", sym::symbol_name),
+    subr("SYMBOL-PACKAGE", sym::symbol_package),
+    subr("BOUNDP", sym::boundp),
+    subr("FBOUNDP", sym::fboundp),
+    subr("MAKUNBOUND", sym::makunbound),
+    subr("FMAKUNBOUND", sym::fmakunbound),
+    subr("SPECIALP", sym::specialp),
+    subr("CONSTANTP", sym::constantp),
+    subr("MARK-AS-SPECIAL", sym::mark_as_special),
+    subr("GENSYM", sym::gensym),
+    subr("MAKE-SYMBOL", sym::make_symbol),
+    subr("INTERN", sym::intern),
+    subr("GET", sym::get),
+    subr("PUTPROP", sym::putprop),
+    subr("REMPROP", sym::remprop),
+    subr("EXPORT", sym::export),
+    subr("FIND-PACKAGE", sym::find_package),
+    subr("PACKAGE-NAME", sym::package_name),
+    // lists (C xllist.c)
+    subr("CAR", list::car),
+    subr("CDR", list::cdr),
+    subr("CAAR", list::caar),
+    subr("CADR", list::cadr),
+    subr("CDAR", list::cdar),
+    subr("CDDR", list::cddr),
+    subr("CAAAR", list::caaar),
+    subr("CAADR", list::caadr),
+    subr("CADAR", list::cadar),
+    subr("CADDR", list::caddr),
+    subr("CDAAR", list::cdaar),
+    subr("CDADR", list::cdadr),
+    subr("CDDAR", list::cddar),
+    subr("CDDDR", list::cdddr),
+    subr("CAAAAR", list::caaaar),
+    subr("CAAADR", list::caaadr),
+    subr("CAADAR", list::caadar),
+    subr("CAADDR", list::caaddr),
+    subr("CADAAR", list::cadaar),
+    subr("CADADR", list::cadadr),
+    subr("CADDAR", list::caddar),
+    subr("CADDDR", list::cadddr),
+    subr("CDAAAR", list::cdaaar),
+    subr("CDAADR", list::cdaadr),
+    subr("CDADAR", list::cdadar),
+    subr("CDADDR", list::cdaddr),
+    subr("CDDAAR", list::cddaar),
+    subr("CDDADR", list::cddadr),
+    subr("CDDDAR", list::cdddar),
+    subr("CDDDDR", list::cddddr),
+    subr("CONS", list::cons),
+    subr("LIST", list::list),
+    subr("LIST*", list::list_star),
+    subr("APPEND", list::append),
+    subr("REVERSE", list::reverse),
+    subr("NREVERSE", list::nreverse),
+    subr("LAST", list::last),
+    subr("BUTLAST", list::butlast),
+    subr("NTH", list::nth),
+    subr("NTHCDR", list::nthcdr),
+    subr("MEMBER", list::member),
+    subr("ASSOC", list::assoc),
+    subr("LENGTH", list::length),
+    subr("LIST-LENGTH", list::list_length),
+    subr("MAPC", list::mapc),
+    subr("MAPCAR", list::mapcar),
+    subr("MAPL", list::mapl),
+    subr("MAPLIST", list::maplist),
+    subr("MAPCAN", list::mapcan),
+    subr("MAPCON", list::mapcon),
+    subr("RPLACA", list::rplaca),
+    subr("RPLACD", list::rplacd),
+    subr("NCONC", list::nconc),
+    subr("ENDP", list::endp),
+    subr("MAKE-ARRAY", list::make_array),
+    subr("AREF", list::aref),
+    subr("VECTOR", list::vector),
+    // predicates
+    subr("ATOM", list::atom),
+    subr("SYMBOLP", list::symbolp),
+    subr("NUMBERP", list::numberp),
+    subr("INTEGERP", list::integerp),
+    subr("FLOATP", list::floatp),
+    subr("STRINGP", list::stringp),
+    subr("CHARACTERP", list::characterp),
+    subr("ARRAYP", list::arrayp),
+    subr("STREAMP", list::streamp),
+    subr("NULL", list::null),
+    subr("NOT", list::null),
+    subr("LISTP", list::listp),
+    subr("CONSP", list::consp),
+    subr("FUNCTIONP", list::functionp),
+    subr("EQ", list::eq),
+    subr("EQL", list::eql),
+    subr("EQUAL", list::equal),
+    // numbers (C xlmath.c)
+    subr("+", n::add),
+    subr("-", n::sub),
+    subr("*", n::mul),
+    subr("/", n::div),
+    subr("1+", n::one_plus),
+    subr("1-", n::one_minus),
+    subr("REM", n::rem),
+    subr("MOD", n::mod_),
+    subr("MIN", n::min),
+    subr("MAX", n::max),
+    subr("ABS", n::abs),
+    subr("GCD", n::gcd),
+    subr("TRUNCATE", n::truncate),
+    subr("FLOAT", n::float),
+    subr("SQRT", n::sqrt),
+    subr("EXP", n::exp),
+    subr("EXPT", n::expt),
+    subr("LOG", n::log),
+    subr("SIN", n::sin),
+    subr("COS", n::cos),
+    subr("TAN", n::tan),
+    subr("ASIN", n::asin),
+    subr("ACOS", n::acos),
+    subr("ATAN", n::atan),
+    subr("RANDOM", n::random),
+    subr("LOGAND", n::logand),
+    subr("LOGIOR", n::logior),
+    subr("LOGXOR", n::logxor),
+    subr("LOGNOT", n::lognot),
+    subr("ASH", n::ash),
+    subr("MINUSP", n::minusp),
+    subr("ZEROP", n::zerop),
+    subr("PLUSP", n::plusp),
+    subr("EVENP", n::evenp),
+    subr("ODDP", n::oddp),
+    subr("=", n::num_eq),
+    subr("/=", n::num_ne),
+    subr("<", n::num_lt),
+    subr(">", n::num_gt),
+    subr("<=", n::num_le),
+    subr(">=", n::num_ge),
+    // strings and characters (C xlstr.c)
+    subr("STRING", string::string),
+    subr("CHAR", string::char),
+    subr("CONCATENATE", string::concatenate),
+    subr("SUBSEQ", string::subseq),
+    subr("STRING=", string::str_eq),
+    subr("STRING/=", string::str_ne),
+    subr("STRING<", string::str_lt),
+    subr("STRING>", string::str_gt),
+    subr("STRING<=", string::str_le),
+    subr("STRING>=", string::str_ge),
+    subr("STRING-EQUAL", string::stri_eq),
+    subr("STRING-NOT-EQUAL", string::stri_ne),
+    subr("STRING-LESSP", string::stri_lt),
+    subr("STRING-GREATERP", string::stri_gt),
+    subr("STRING-NOT-GREATERP", string::stri_le),
+    subr("STRING-NOT-LESSP", string::stri_ge),
+    subr("STRING-UPCASE", string::string_upcase),
+    subr("STRING-DOWNCASE", string::string_downcase),
+    subr("NSTRING-UPCASE", string::nstring_upcase),
+    subr("NSTRING-DOWNCASE", string::nstring_downcase),
+    subr("STRING-TRIM", string::string_trim),
+    subr("STRING-LEFT-TRIM", string::string_left_trim),
+    subr("STRING-RIGHT-TRIM", string::string_right_trim),
+    subr("CHAR-INT", string::char_int),
+    subr("CHAR-CODE", string::char_code),
+    subr("INT-CHAR", string::code_char),
+    subr("CODE-CHAR", string::code_char),
+    subr("CHAR-UPCASE", string::char_upcase),
+    subr("CHAR-DOWNCASE", string::char_downcase),
+    subr("UPPER-CASE-P", string::upper_case_p),
+    subr("LOWER-CASE-P", string::lower_case_p),
+    subr("BOTH-CASE-P", string::both_case_p),
+    subr("ALPHA-CHAR-P", string::alpha_char_p),
+    subr("ALPHANUMERICP", string::alphanumericp),
+    subr("DIGIT-CHAR-P", string::digit_char_p),
+    subr("DIGIT-CHAR", string::digit_char),
+    subr("CHAR=", string::char_eq),
+    subr("CHAR/=", string::char_ne),
+    subr("CHAR<", string::char_lt),
+    subr("CHAR>", string::char_gt),
+    subr("CHAR<=", string::char_le),
+    subr("CHAR>=", string::char_ge),
+    subr("CHAR-EQUAL", string::chari_eq),
+    subr("CHAR-NOT-EQUAL", string::chari_ne),
+    subr("CHAR-LESSP", string::chari_lt),
+    subr("CHAR-GREATERP", string::chari_gt),
+    subr("CHAR-NOT-GREATERP", string::chari_le),
+    subr("CHAR-NOT-LESSP", string::chari_ge),
+    // input/output (C xlfio.c)
+    subr("READ", io_::read),
+    subr("PRINT", io_::print),
+    subr("PRIN1", io_::prin1),
+    subr("PRINC", io_::princ),
+    subr("TERPRI", io_::terpri),
+    subr("FRESH-LINE", io_::fresh_line),
+    subr("FLATSIZE", io_::flatsize),
+    subr("FLATC", io_::flatc),
+    subr("READ-CHAR", io_::read_char),
+    subr("PEEK-CHAR", io_::peek_char),
+    subr("WRITE-CHAR", io_::write_char),
+    subr("READ-LINE", io_::read_line),
+    subr("MAKE-STRING-INPUT-STREAM", io_::make_string_input_stream),
+    subr("MAKE-STRING-OUTPUT-STREAM", io_::make_string_output_stream),
+    subr("GET-OUTPUT-STREAM-STRING", io_::get_output_stream_string),
+    subr("GET-OUTPUT-STREAM-LIST", io_::get_output_stream_list),
+    subr("LOAD", io_::load),
+    subr("FORMAT", format::format),
 ];
 
 impl Interp {
@@ -142,49 +367,142 @@ impl Interp {
     }
 }
 
-fn read_macro(_: &mut Interp, _: &[Value]) -> LResult {
-    // ponytail: calling the built-in read macros as functions needs streams, milestone 7.
-    fail("read macros can't be called as functions yet")
+// --- argument helpers (C xlsubr.c) ---
+
+/// Cursor over the evaluated arguments of a subr (C `xlargv`/`xlargc`).
+pub struct Args<'a> {
+    v: &'a [Value],
+    i: usize,
 }
 
-// --- argument helpers ---
+impl<'a> Args<'a> {
+    pub fn new(v: &'a [Value]) -> Self {
+        Args { v, i: 0 }
+    }
+
+    /// C `xlgetarg`.
+    pub fn next(&mut self) -> LResult {
+        let a = *self.v.get(self.i).ok_or_else(too_few)?;
+        self.i += 1;
+        Ok(a)
+    }
+
+    pub fn opt(&mut self) -> Option<Value> {
+        let a = self.v.get(self.i).copied();
+        self.i += a.is_some() as usize;
+        a
+    }
+
+    pub fn more(&self) -> bool {
+        self.i < self.v.len()
+    }
+
+    /// C `xllastarg`.
+    pub fn done(&self) -> LResult<()> {
+        if self.more() {
+            return fail("too many arguments");
+        }
+        Ok(())
+    }
+
+    pub fn rest(&mut self) -> &'a [Value] {
+        let r = &self.v[self.i..];
+        self.i = self.v.len();
+        r
+    }
+
+    /// C `xlgetkeyarg` for each name, then `xllastkey`: returns the value of each
+    /// keyword (first occurrence). Other keywords are an error unless
+    /// `:ALLOW-OTHER-KEYS` is given a true value.
+    pub fn keys<const N: usize>(
+        &mut self,
+        it: &mut Interp,
+        names: [&str; N],
+    ) -> LResult<[Option<Value>; N]> {
+        let rest = self.rest();
+        if rest.len() % 2 == 1 {
+            return fail("keyword value missing");
+        }
+        let keys = names.map(|n| it.enter(n));
+        let mut vals = [None; N];
+        let mut unknown = false;
+        for kv in rest.chunks(2) {
+            match keys.iter().position(|&k| k == kv[0]) {
+                Some(i) => {
+                    vals[i].get_or_insert(kv[1]);
+                }
+                None => unknown = true,
+            }
+        }
+        let aok = it.s.k_allow_other_keys;
+        if unknown && !rest.chunks(2).any(|kv| kv[0] == aok && !kv[1].is_nil()) {
+            return fail("too many arguments");
+        }
+        Ok(vals)
+    }
+}
+
+pub fn too_few() -> Unwind {
+    Unwind::Error {
+        msg: "too few arguments".into(),
+        arg: None,
+    }
+}
 
 /// Exactly `n` arguments.
-fn nargs(args: &[Value], n: usize) -> LResult<()> {
+pub fn nargs(args: &[Value], n: usize) -> LResult<()> {
     match args.len().cmp(&n) {
-        std::cmp::Ordering::Less => fail("too few arguments"),
+        std::cmp::Ordering::Less => Err(too_few()),
         std::cmp::Ordering::Greater => fail("too many arguments"),
         std::cmp::Ordering::Equal => Ok(()),
     }
 }
 
-fn one(args: &[Value]) -> LResult {
+pub fn one(args: &[Value]) -> LResult {
     nargs(args, 1)?;
     Ok(args[0])
 }
 
-fn two(args: &[Value]) -> LResult<(Value, Value)> {
+pub fn two(args: &[Value]) -> LResult<(Value, Value)> {
     nargs(args, 2)?;
     Ok((args[0], args[1]))
 }
 
-fn bool_val(it: &Interp, b: bool) -> Value {
+pub fn bad<T>(v: Value) -> LResult<T> {
+    error("bad argument type", v)
+}
+
+pub fn bool_val(it: &Interp, b: bool) -> Value {
     if b { it.s.t } else { Value::Nil }
 }
 
-fn list_arg(it: &Interp, v: Value) -> LResult {
-    if it.is_list(v) {
-        Ok(v)
-    } else {
-        error("bad argument type", v)
+pub fn list_arg(it: &Interp, v: Value) -> LResult {
+    if it.is_list(v) { Ok(v) } else { bad(v) }
+}
+
+pub fn symbol_arg(it: &Interp, v: Value) -> LResult {
+    if it.is_symbol(v) { Ok(v) } else { bad(v) }
+}
+
+pub fn fixnum_arg(v: Value) -> LResult<i64> {
+    match v {
+        Value::Fixnum(n) => Ok(n),
+        _ => bad(v),
     }
 }
 
-fn symbol_arg(it: &Interp, v: Value) -> LResult {
-    if it.is_symbol(v) {
-        Ok(v)
-    } else {
-        error("bad argument type", v)
+pub fn char_arg(v: Value) -> LResult<u8> {
+    match v {
+        Value::Char(c) => Ok(c),
+        _ => bad(v),
+    }
+}
+
+/// The bytes of a string argument.
+pub fn string_arg(it: &Interp, v: Value) -> LResult<Vec<u8>> {
+    match it.heap.get(v) {
+        Some(Obj::Str(s)) => Ok(s.clone()),
+        _ => bad(v),
     }
 }
 
@@ -202,11 +520,11 @@ fn eval(it: &mut Interp, args: &[Value]) -> LResult {
 
 fn apply(it: &mut Interp, args: &[Value]) -> LResult {
     if args.len() < 2 {
-        return fail("too few arguments");
+        return Err(too_few());
     }
     let lst = args[args.len() - 1];
     if !it.is_list(lst) {
-        return fail("last argument must be a list");
+        return error("last argument must be a list", lst);
     }
     let mut argv = args[1..args.len() - 1].to_vec();
     argv.extend(it.list_items(lst));
@@ -215,9 +533,51 @@ fn apply(it: &mut Interp, args: &[Value]) -> LResult {
 
 fn funcall(it: &mut Interp, args: &[Value]) -> LResult {
     let Some((&f, rest)) = args.split_first() else {
-        return fail("too few arguments");
+        return Err(too_few());
     };
     it.apply(f, rest)
+}
+
+fn identity(_: &mut Interp, args: &[Value]) -> LResult {
+    one(args)
+}
+
+fn macroexpand(it: &mut Interp, args: &[Value]) -> LResult {
+    let form = one(args)?;
+    it.macroexpand(form)
+}
+
+fn macroexpand_1(it: &mut Interp, args: &[Value]) -> LResult {
+    let form = one(args)?;
+    Ok(it.macroexpand_1(form)?.unwrap_or(form))
+}
+
+/// C `xgetlambda`: `(LAMBDA args . body)` or `(MACRO args . body)`; NIL for non-closures.
+fn get_lambda_expression(it: &mut Interp, args: &[Value]) -> LResult {
+    let f = one(args)?;
+    let Some(Obj::Closure(c)) = it.heap.get(f) else {
+        return Ok(Value::Nil);
+    };
+    let (is_macro, lambda, body) = (c.is_macro, c.lambda, c.body);
+    let kind = if is_macro {
+        it.enter("MACRO")
+    } else {
+        it.s.lambda
+    };
+    let rest = it.cons(lambda, body);
+    Ok(it.cons(kind, rest))
+}
+
+/// C `xerror`: `(error "message" [arg])`.
+fn error_(it: &mut Interp, args: &[Value]) -> LResult {
+    let mut a = Args::new(args);
+    let msg = string_arg(it, a.next()?)?;
+    let arg = a.opt();
+    a.done()?;
+    Err(Unwind::Error {
+        msg: String::from_utf8_lossy(&msg).into_owned(),
+        arg,
+    })
 }
 
 fn gc(it: &mut Interp, args: &[Value]) -> LResult {
@@ -226,242 +586,38 @@ fn gc(it: &mut Interp, args: &[Value]) -> LResult {
     Ok(Value::Nil)
 }
 
-// --- lists ---
-
-fn cons(it: &mut Interp, args: &[Value]) -> LResult {
-    let (a, d) = two(args)?;
-    Ok(it.cons(a, d))
-}
-
-fn car(it: &mut Interp, args: &[Value]) -> LResult {
-    let l = list_arg(it, one(args)?)?;
-    Ok(it.car(l))
-}
-
-fn cdr(it: &mut Interp, args: &[Value]) -> LResult {
-    let l = list_arg(it, one(args)?)?;
-    Ok(it.cdr(l))
-}
-
-fn list(it: &mut Interp, args: &[Value]) -> LResult {
-    Ok(it.list(args))
-}
-
-fn cons_arg(it: &Interp, v: Value) -> LResult {
-    if it.is_cons(v) {
-        Ok(v)
-    } else {
-        error("bad argument type", v)
-    }
-}
-
-fn rplaca(it: &mut Interp, args: &[Value]) -> LResult {
-    let (c, v) = two(args)?;
-    it.set_car(cons_arg(it, c)?, v);
-    Ok(c)
-}
-
-fn rplacd(it: &mut Interp, args: &[Value]) -> LResult {
-    let (c, v) = two(args)?;
-    it.set_cdr(cons_arg(it, c)?, v);
-    Ok(c)
-}
-
-// --- predicates ---
-
-fn eq(it: &mut Interp, args: &[Value]) -> LResult {
-    let (a, b) = two(args)?;
-    Ok(bool_val(it, a == b))
-}
-
-fn eql(it: &mut Interp, args: &[Value]) -> LResult {
-    let (a, b) = two(args)?;
-    Ok(bool_val(it, it.eql(a, b)))
-}
-
-fn null(it: &mut Interp, args: &[Value]) -> LResult {
-    Ok(bool_val(it, one(args)?.is_nil()))
-}
-
-fn atom(it: &mut Interp, args: &[Value]) -> LResult {
+/// C `xtype`.
+fn type_of(it: &mut Interp, args: &[Value]) -> LResult {
     let v = one(args)?;
-    Ok(bool_val(it, !it.is_cons(v)))
-}
-
-fn consp(it: &mut Interp, args: &[Value]) -> LResult {
-    let v = one(args)?;
-    Ok(bool_val(it, it.is_cons(v)))
-}
-
-fn symbolp(it: &mut Interp, args: &[Value]) -> LResult {
-    let v = one(args)?;
-    Ok(bool_val(it, it.is_symbol(v)))
-}
-
-// --- symbols ---
-
-fn set(it: &mut Interp, args: &[Value]) -> LResult {
-    let (sym, val) = two(args)?;
-    symbol_arg(it, sym)?;
-    if it.is_constant(sym) {
-        return error("can't assign/bind to constant", sym);
-    }
-    it.set_value(sym, val);
-    Ok(val)
-}
-
-fn symbol_value(it: &mut Interp, args: &[Value]) -> LResult {
-    let sym = symbol_arg(it, one(args)?)?;
-    match it.value(sym) {
-        Value::Unbound => error("unbound variable", sym),
-        v => Ok(v),
-    }
-}
-
-fn symbol_function(it: &mut Interp, args: &[Value]) -> LResult {
-    let sym = symbol_arg(it, one(args)?)?;
-    match it.function(sym) {
-        Value::Unbound => error("unbound function", sym),
-        v => Ok(v),
-    }
-}
-
-// --- arithmetic (ponytail: fixnum and flonum only; bignums, ratios, complex in milestone 5) ---
-
-#[derive(Clone, Copy)]
-enum Num {
-    Fix(i64),
-    Flo(f64),
-}
-
-fn num(v: Value) -> LResult<Num> {
-    match v {
-        Value::Fixnum(n) => Ok(Num::Fix(n)),
-        Value::Flonum(f) => Ok(Num::Flo(f)),
-        _ => error("bad argument type", v),
-    }
-}
-
-fn to_f(n: Num) -> f64 {
-    match n {
-        Num::Fix(i) => i as f64,
-        Num::Flo(f) => f,
-    }
-}
-
-fn num_val(n: Num) -> Value {
-    match n {
-        Num::Fix(i) => Value::Fixnum(i),
-        Num::Flo(f) => Value::Flonum(f),
-    }
-}
-
-fn arith(
-    a: Num,
-    b: Num,
-    fix: fn(i64, i64) -> Option<i64>,
-    flo: fn(f64, f64) -> f64,
-) -> LResult<Num> {
-    match (a, b) {
-        (Num::Fix(x), Num::Fix(y)) => match fix(x, y) {
-            Some(r) => Ok(Num::Fix(r)),
-            None => fail("bignums not supported yet"),
+    let name = match v {
+        Value::Nil => "LIST",
+        Value::Unbound => return Ok(Value::Nil),
+        Value::Fixnum(_) => "FIXNUM",
+        Value::Flonum(_) => "FLONUM",
+        Value::Char(_) => "CHARACTER",
+        Value::Obj(_) => match it.heap.get(v).unwrap() {
+            Obj::Cons(..) => "CONS",
+            Obj::Symbol(_) => "SYMBOL",
+            Obj::Str(_) => "STRING",
+            Obj::Vector(_) => "ARRAY",
+            Obj::Package(_) => "PACKAGE",
+            Obj::Closure(_) => "CLOSURE",
+            Obj::Subr(id) => match TABLE[*id as usize].kind {
+                Kind::Subr(_) => "SUBR",
+                Kind::FSubr(_) => "FSUBR",
+            },
+            Obj::Stream(io_::Stream::Unnamed(_)) => "UNNAMED-STREAM",
+            Obj::Stream(_) => "FILE-STREAM",
+            Obj::Free => return Ok(Value::Nil),
         },
-        _ => Ok(Num::Flo(flo(to_f(a), to_f(b)))),
-    }
+    };
+    Ok(it.enter(name))
 }
 
-fn fold(
-    args: &[Value],
-    identity: i64,
-    fix: fn(i64, i64) -> Option<i64>,
-    flo: fn(f64, f64) -> f64,
-) -> LResult {
-    let mut acc = Num::Fix(identity);
-    for &a in args {
-        acc = arith(acc, num(a)?, fix, flo)?;
-    }
-    Ok(num_val(acc))
-}
-
-fn add(_: &mut Interp, args: &[Value]) -> LResult {
-    fold(args, 0, i64::checked_add, |a, b| a + b)
-}
-
-fn mul(_: &mut Interp, args: &[Value]) -> LResult {
-    fold(args, 1, i64::checked_mul, |a, b| a * b)
-}
-
-fn sub(_: &mut Interp, args: &[Value]) -> LResult {
-    match args {
-        [] => fail("too few arguments"),
-        [x] => Ok(num_val(arith(
-            Num::Fix(0),
-            num(*x)?,
-            i64::checked_sub,
-            |a, b| a - b,
-        )?)),
-        [x, rest @ ..] => {
-            let mut acc = num(*x)?;
-            for &a in rest {
-                acc = arith(acc, num(a)?, i64::checked_sub, |a, b| a - b)?;
-            }
-            Ok(num_val(acc))
-        }
-    }
-}
-
-fn one_plus(_: &mut Interp, args: &[Value]) -> LResult {
-    Ok(num_val(arith(
-        num(one(args)?)?,
-        Num::Fix(1),
-        i64::checked_add,
-        |a, b| a + b,
-    )?))
-}
-
-fn one_minus(_: &mut Interp, args: &[Value]) -> LResult {
-    Ok(num_val(arith(
-        num(one(args)?)?,
-        Num::Fix(1),
-        i64::checked_sub,
-        |a, b| a - b,
-    )?))
-}
-
-fn compare(it: &Interp, args: &[Value], ok: fn(std::cmp::Ordering) -> bool) -> LResult {
-    if args.is_empty() {
-        return fail("too few arguments");
-    }
-    let nums = args.iter().map(|&a| num(a)).collect::<LResult<Vec<_>>>()?;
-    let holds = nums.windows(2).all(|w| {
-        let ord = match (w[0], w[1]) {
-            (Num::Fix(a), Num::Fix(b)) => a.cmp(&b),
-            (a, b) => to_f(a)
-                .partial_cmp(&to_f(b))
-                .unwrap_or(std::cmp::Ordering::Less),
-        };
-        ok(ord)
-    });
-    Ok(bool_val(it, holds))
-}
-
-fn num_eq(it: &mut Interp, args: &[Value]) -> LResult {
-    compare(it, args, |o| o.is_eq())
-}
-
-fn num_lt(it: &mut Interp, args: &[Value]) -> LResult {
-    compare(it, args, |o| o.is_lt())
-}
-
-fn num_gt(it: &mut Interp, args: &[Value]) -> LResult {
-    compare(it, args, |o| o.is_gt())
-}
-
-fn num_le(it: &mut Interp, args: &[Value]) -> LResult {
-    compare(it, args, |o| o.is_le())
-}
-
-fn num_ge(it: &mut Interp, args: &[Value]) -> LResult {
-    compare(it, args, |o| o.is_ge())
+/// C `xexit`.
+fn exit(_: &mut Interp, args: &[Value]) -> LResult {
+    nargs(args, 0)?;
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    std::process::exit(0);
 }

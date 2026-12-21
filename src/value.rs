@@ -59,6 +59,7 @@ pub enum Obj {
     /// Built-in function, index into `builtins::TABLE`.
     Subr(u16),
     Closure(Box<Closure>),
+    Stream(crate::io::Stream),
 }
 
 pub struct Symbol {

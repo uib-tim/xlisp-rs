@@ -229,11 +229,10 @@ pub fn defconstant(it: &mut Interp, mut args: Value) -> LResult {
             return error("can't make special variable into a constant", sym);
         }
         if !it.eql(it.value(sym), v) {
-            let name = it.print_to_vec(sym, true);
-            eprintln!(
-                "WARNING-- redefinition of constant {}",
-                String::from_utf8_lossy(&name)
-            );
+            let err = it.std_stream("*ERROR-OUTPUT*");
+            it.put(err, b"WARNING-- redefinition of constant ");
+            it.print_to(err, sym, true);
+            it.put(err, b"\n");
         }
     }
     it.set_value(sym, v);
@@ -712,4 +711,183 @@ pub fn unwind_protect(it: &mut Interp, mut args: Value) -> LResult {
     it.stack.truncate(sp);
     cleanup?;
     r
+}
+
+/// C `xerrset`: `(errset expr [print-flag])` returns `(value)`, or NIL after an error.
+/// As in C, errors are only caught when `*BREAKENABLE*` is NIL; otherwise they
+/// go to the break loop. ponytail: the flag is checked after unwinding, not
+/// when the error is signalled (differs only if the body rebinds *BREAKENABLE*).
+pub fn errset(it: &mut Interp, mut args: Value) -> LResult {
+    let expr = arg(it, &mut args)?;
+    let flag = if more(it, args) {
+        arg(it, &mut args)?
+    } else {
+        it.s.t
+    };
+    last(it, args)?;
+    match it.scoped(|it| it.eval(expr)) {
+        Ok(v) => Ok(it.cons(v, Value::Nil)),
+        Err(e @ Unwind::Error { .. }) if it.value(it.s.breakenable).is_nil() => {
+            if !flag.is_nil() {
+                it.print_error(&e);
+            }
+            Ok(Value::Nil)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+// --- SETF (C xsetf, placeform) ---
+
+pub fn setf(it: &mut Interp, mut args: Value) -> LResult {
+    let mut val = Value::Nil;
+    while more(it, args) {
+        let place = arg(it, &mut args)?;
+        let form = arg(it, &mut args)?;
+        val = it.eval(form)?;
+        let sp = it.stack.len();
+        it.stack.push(val);
+        let r = set_place(it, place, val);
+        it.stack.truncate(sp);
+        val = r?;
+    }
+    Ok(val)
+}
+
+/// Store `val` (rooted by the caller) into `place`; returns SETF's value.
+fn set_place(it: &mut Interp, place: Value, val: Value) -> LResult {
+    let place = if it.is_cons(place) {
+        it.macroexpand(place)?
+    } else {
+        place
+    };
+    if it.is_symbol(place) {
+        it.set_var(place, val)?;
+        return Ok(val);
+    }
+    if !it.is_cons(place) {
+        return fail("bad place form");
+    }
+    it.stack.push(place);
+    let (fun, mut rest) = (it.car(place), it.cdr(place));
+    let s = &it.s;
+    let (car, cdr, nth, aref, get) = (s.car, s.cdr, s.nth, s.aref, s.get);
+    let (svalue, sfunction, splist) = (s.symbol_value, s.symbol_function, s.symbol_plist);
+    if fun == get {
+        let sym = eval_arg(it, &mut rest)?;
+        if !it.is_symbol(sym) {
+            return error("bad argument type", sym);
+        }
+        it.stack.push(sym);
+        let prop = eval_arg(it, &mut rest)?;
+        if more(it, rest) {
+            rest = it.cdr(rest); // a default value is allowed and ignored
+        }
+        last(it, rest)?;
+        it.put_prop(sym, val, prop);
+    } else if fun == svalue || fun == sfunction || fun == splist {
+        let sym = eval_arg(it, &mut rest)?;
+        last(it, rest)?;
+        if !it.is_symbol(sym) || sym.is_nil() {
+            return error("bad argument type", sym);
+        }
+        if fun == svalue && it.is_constant(sym) {
+            return error("can't assign/bind to constant", sym);
+        }
+        let s = it.symbol_mut(sym).unwrap();
+        match () {
+            _ if fun == svalue => s.value = val,
+            _ if fun == sfunction => s.function = val,
+            _ => s.plist = val,
+        }
+    } else if fun == car || fun == cdr {
+        let c = eval_arg(it, &mut rest)?;
+        last(it, rest)?;
+        if !it.is_cons(c) {
+            return error("bad argument type", c);
+        }
+        if fun == car {
+            it.set_car(c, val);
+        } else {
+            it.set_cdr(c, val);
+        }
+    } else if fun == nth {
+        let n = eval_arg(it, &mut rest)?;
+        let Value::Fixnum(mut n) = n else {
+            return error("bad argument type", n);
+        };
+        let mut l = eval_arg(it, &mut rest)?;
+        last(it, rest)?;
+        if !it.is_list(l) {
+            return error("bad argument type", l);
+        }
+        while n > 0 && it.is_cons(l) {
+            l = it.cdr(l);
+            n -= 1;
+        }
+        if it.is_cons(l) {
+            it.set_car(l, val);
+        }
+    } else if fun == aref {
+        let arr = eval_arg(it, &mut rest)?;
+        it.stack.push(arr);
+        let index = eval_arg(it, &mut rest)?;
+        last(it, rest)?;
+        let Value::Fixnum(i) = index else {
+            return error("bad argument type", index);
+        };
+        set_element(it, arr, i, index, val)?;
+    } else {
+        let setf_fn = it.get_prop(fun, it.s.setf);
+        if !setf_fn.is_nil() {
+            // (defsetf place fn): call fn with the evaluated place arguments and the value.
+            let mut argv = Vec::new();
+            while more(it, rest) {
+                let v = eval_arg(it, &mut rest)?;
+                it.stack.push(v);
+                argv.push(v);
+            }
+            argv.push(val);
+            return it.apply(setf_fn, &argv);
+        }
+        let setf_lambda = it.get_prop(fun, it.s.setfl);
+        if setf_lambda.is_nil() {
+            return fail("bad place form");
+        }
+        // Lambda form of DEFSETF: it gets the unevaluated arguments and returns a form.
+        let mut argv = it.list_items(rest);
+        argv.push(val);
+        let form = it.apply(setf_lambda, &argv)?;
+        it.stack.push(form);
+        return it.eval(form);
+    }
+    Ok(val)
+}
+
+fn eval_arg(it: &mut Interp, args: &mut Value) -> LResult {
+    let a = arg(it, args)?;
+    it.eval(a)
+}
+
+/// `(setf (aref v i) x)` on a vector or a string.
+fn set_element(it: &mut Interp, arr: Value, i: i64, index: Value, val: Value) -> LResult<()> {
+    use crate::value::Obj;
+    let in_range = |len: usize| usize::try_from(i).ok().filter(|&i| i < len);
+    match it.heap.get_mut(arr) {
+        Some(Obj::Vector(items)) => match in_range(items.len()) {
+            Some(i) => items[i] = val,
+            None => return error("index out of range", index),
+        },
+        Some(Obj::Str(s)) => {
+            let Some(i) = in_range(s.len()) else {
+                return error("index out of range", index);
+            };
+            let Value::Char(c) = val else {
+                return error("strings only contain characters", val);
+            };
+            s[i] = c;
+        }
+        _ => return error("bad argument type", arr),
+    }
+    Ok(())
 }
