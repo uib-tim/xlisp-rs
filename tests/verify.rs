@@ -1,6 +1,6 @@
 //! Runs the original XLISP-PLUS regression suite in `req/lsp/verify/`.
 //!
-//! Each test starts `xlisp` with `XLPATH=req/lsp` (so `init.lsp` is loaded),
+//! Each test starts `xlisp` with `XLPATH=req/lsp:req/lsp/verify` (so `init.lsp` is loaded),
 //! feeds `(load "<file>")` on stdin and checks the output. Remove `#[ignore]`
 //! from a test once its milestone (see AGENTS.md) makes it pass.
 //! Run the pending ones with `cargo test --test verify -- --ignored`.
@@ -40,7 +40,11 @@ fn run_verify(name: &str) {
 
     // ponytail: no timeout, a hung interpreter hangs the test; CI job has timeout-minutes.
     let mut child = Command::new(env!("CARGO_BIN_EXE_xlisp"))
-        .env("XLPATH", root.join("req/lsp"))
+        // verall.lsp loads the other files by bare name.
+        .env(
+            "XLPATH",
+            std::env::join_paths([root.join("req/lsp"), root.join("req/lsp/verify")]).unwrap(),
+        )
         .current_dir(&workdir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -85,13 +89,12 @@ verify_tests! {
     verbind => "verbind.lsp",       // 4
     verseq => "verseq.lsp",         // 4
     verstruc => "verstruc.lsp",     // 4
-    #[ignore = "needs OPEN (file streams)"]
     verprin => "verprin.lsp",       // 4
     formattest => "formattest.lsp", // 4 (smoke only: results are not self-checked)
     verround => "verround.lsp",     // 5
     verobj => "verobj.lsp",         // 6
     vercol => "vercol.lsp",         // 6
-    #[ignore = "needs file streams"]
     verfiles => "verfiles.lsp",     // 7
     looptest => "looptest.lsp",     // 7
+    verall => "verall.lsp",         // all of the above in one run
 }

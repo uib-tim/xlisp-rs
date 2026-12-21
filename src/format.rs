@@ -7,10 +7,9 @@ use crate::builtins::{Args, bad, string_arg, too_few};
 use num_traits::Signed;
 
 use crate::interp::Interp;
-use crate::io::Stream;
 use crate::number::Num;
 use crate::printer::fmt_g;
-use crate::value::{LResult, Obj, Value, error};
+use crate::value::{LResult, Value, error};
 
 /// Undefined prefix parameter (C uses -1).
 const NONE: i64 = -1;
@@ -84,11 +83,7 @@ pub fn format(it: &mut Interp, args: &[Value]) -> LResult {
     } else if dest == it.s.t {
         it.std_stream("*STANDARD-OUTPUT*")
     } else {
-        match it.heap.get(dest) {
-            Some(Obj::Stream(Stream::Closed)) => return crate::value::fail("file not open"),
-            Some(Obj::Stream(_)) => dest,
-            _ => return bad(dest),
-        }
+        crate::io::stream_arg(it, Some(dest), true)?
     };
     let fmt = string_arg(it, a.next()?)?;
     let sp = it.stack.len();

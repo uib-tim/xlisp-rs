@@ -7,7 +7,7 @@
 
 use std::collections::VecDeque;
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, IsTerminal, Write};
+use std::io::{self, BufRead, BufReader, IsTerminal, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use crate::interp::Interp;
@@ -66,7 +66,75 @@ pub enum Stream {
     File(Input),
     /// C `USTREAM`: string stream, read at the front and written at the back.
     Unnamed(VecDeque<u8>),
+    /// File opened with OPEN.
+    Disk(Box<Disk>),
     Closed,
+}
+
+/// A file stream from OPEN (C `FILETABLE` entry plus the stream node flags).
+pub struct Disk {
+    f: File,
+    /// C `tname`: the truename, printed and used by DELETE-FILE.
+    pub name: String,
+    pub read: bool,
+    pub write: bool,
+    /// Bytes per element for binary files (C `n_bsiz`); 0 for character files.
+    pub bsiz: usize,
+    pub unsigned: bool,
+    /// Read buffer: `buf[bpos..]` is read from the file but not yet consumed.
+    buf: Vec<u8>,
+    bpos: usize,
+    /// C `savech`: one pushed-back byte.
+    back: Option<u8>,
+    col: usize,
+}
+
+impl Disk {
+    fn getc(&mut self) -> Option<u8> {
+        if let Some(c) = self.back.take() {
+            return Some(c);
+        }
+        if self.bpos == self.buf.len() {
+            self.buf.resize(4096, 0);
+            let n = self.f.read(&mut self.buf).unwrap_or(0);
+            self.buf.truncate(n);
+            self.bpos = 0;
+            if n == 0 {
+                return None;
+            }
+        }
+        self.bpos += 1;
+        Some(self.buf[self.bpos - 1])
+    }
+
+    /// Logical position, in bytes (C `OSTELL` adjusted for `savech`).
+    fn pos(&mut self) -> u64 {
+        let ahead = (self.buf.len() - self.bpos + self.back.is_some() as usize) as u64;
+        self.f.stream_position().map_or(0, |p| p - ahead)
+    }
+
+    fn seek(&mut self, to: SeekFrom) -> bool {
+        self.buf.clear();
+        self.bpos = 0;
+        self.back = None;
+        self.f.seek(to).is_ok()
+    }
+
+    fn len(&self) -> u64 {
+        self.f.metadata().map_or(0, |m| m.len())
+    }
+
+    // ponytail: unbuffered writes, one syscall per `put`; add a write buffer if file output gets slow.
+    fn put(&mut self, bytes: &[u8]) {
+        if self.back.is_some() || self.bpos < self.buf.len() {
+            let p = self.pos();
+            self.seek(SeekFrom::Start(p));
+        }
+        for &c in bytes {
+            self.col = if c == b'\n' { 0 } else { self.col + 1 };
+        }
+        let _ = self.f.write_all(bytes);
+    }
 }
 
 /// Runtime Lisp files shipped inside the binary; used when not found on disk.
@@ -203,6 +271,7 @@ impl Interp {
     pub fn getc(&mut self, s: Value) -> Option<u8> {
         match self.heap.get_mut(s) {
             Some(Obj::Stream(Stream::File(inp))) => inp.getc(),
+            Some(Obj::Stream(Stream::Disk(d))) => d.getc(),
             Some(Obj::Stream(Stream::Unnamed(q))) => q.pop_front(),
             Some(Obj::Stream(Stream::Stdin)) => {
                 let _ = io::stdout().flush();
@@ -225,6 +294,7 @@ impl Interp {
         let Some(c) = c else { return };
         match self.heap.get_mut(s) {
             Some(Obj::Stream(Stream::File(inp))) => inp.back.push(c),
+            Some(Obj::Stream(Stream::Disk(d))) => d.back = Some(c),
             Some(Obj::Stream(Stream::Unnamed(q))) => q.push_front(c),
             Some(Obj::Stream(Stream::Stdin | Stream::Console)) => self.stdin.back.push(c),
             _ => {}
@@ -240,6 +310,7 @@ impl Interp {
     pub fn put(&mut self, s: Value, bytes: &[u8]) {
         match self.heap.get_mut(s) {
             Some(Obj::Stream(Stream::Unnamed(q))) => q.extend(bytes),
+            Some(Obj::Stream(Stream::Disk(d))) => d.put(bytes),
             Some(Obj::Stream(Stream::Stdout { col })) => {
                 for &c in bytes {
                     *col = if c == b'\n' { 0 } else { *col + 1 };
@@ -285,6 +356,7 @@ impl Interp {
                 q.iter().rev().take_while(|&&c| c != b'\n').count()
             }
             Some(Obj::Stream(Stream::Stdout { col })) => *col,
+            Some(Obj::Stream(Stream::Disk(d))) => d.col,
             Some(Obj::Stream(Stream::Console)) => self.console_col,
             _ => 0,
         }
@@ -398,7 +470,7 @@ impl Interp {
 use crate::builtins::{Args, bad, char_arg, fixnum_arg, one, string_arg};
 
 /// C `xlgetfile`: NIL is `*STANDARD-OUTPUT*`/`*STANDARD-INPUT*`, T is `*TERMINAL-IO*`.
-fn stream_arg(it: &mut Interp, v: Option<Value>, output: bool) -> LResult {
+pub fn stream_arg(it: &mut Interp, v: Option<Value>, output: bool) -> LResult {
     let v = match v {
         None | Some(Value::Nil) => {
             return Ok(it.std_stream(if output {
@@ -412,6 +484,12 @@ fn stream_arg(it: &mut Interp, v: Option<Value>, output: bool) -> LResult {
     };
     match it.heap.get(v) {
         Some(Obj::Stream(Stream::Closed)) => crate::value::fail("file not open"),
+        Some(Obj::Stream(Stream::Disk(d))) if output && !d.write => {
+            crate::value::error("can't write read-only file stream", v)
+        }
+        Some(Obj::Stream(Stream::Disk(d))) if !output && !d.read => {
+            crate::value::error("can't read write-only file stream", v)
+        }
         Some(Obj::Stream(_)) => Ok(v),
         _ => bad(v),
     }
@@ -438,15 +516,31 @@ fn eof_value(eof_error: bool, eof: Value) -> LResult {
     Ok(eof)
 }
 
-pub fn read(it: &mut Interp, args: &[Value]) -> LResult {
+/// C `xread` and `xreadpw`: the preserve-whitespace flag is set for the
+/// outermost (non-recursive) read only.
+fn read_it(it: &mut Interp, args: &[Value], pw: bool) -> LResult {
     let mut a = Args::new(args);
     let (s, eof_error, eof) = read_args(it, &mut a)?;
-    let _recursive = a.opt();
+    let recursive = a.opt().is_some_and(|v| !v.is_nil());
     a.done()?;
-    match it.read(s)? {
+    let old = it.read_pw;
+    if !recursive {
+        it.read_pw = pw;
+    }
+    let r = it.read(s);
+    it.read_pw = old;
+    match r? {
         Some(v) => Ok(v),
         None => eof_value(eof_error, eof),
     }
+}
+
+pub fn read(it: &mut Interp, args: &[Value]) -> LResult {
+    read_it(it, args, false)
+}
+
+pub fn read_preserving_whitespace(it: &mut Interp, args: &[Value]) -> LResult {
+    read_it(it, args, true)
 }
 
 fn print_it(it: &mut Interp, args: &[Value], escape: bool, newline: bool) -> LResult {
@@ -609,4 +703,382 @@ pub fn load(it: &mut Interp, args: &[Value]) -> LResult {
     let print = print.is_some_and(|v| !v.is_nil());
     let ok = it.load(&String::from_utf8_lossy(&name), verbose, print)?;
     Ok(if ok { it.s.t } else { Value::Nil })
+}
+
+// --- file streams (C xlfio.c, FILETABLE parts of osxstuff.c) ---
+
+/// C `xlgetfname`: a string or a symbol's name.
+fn file_name(it: &Interp, v: Value) -> LResult<String> {
+    match it.heap.get(v) {
+        Some(Obj::Str(s)) => Ok(String::from_utf8_lossy(s).into_owned()),
+        Some(Obj::Stream(Stream::Disk(d))) => Ok(d.name.clone()),
+        _ if it.is_symbol(v) => Ok(String::from_utf8_lossy(it.symbol_name(v)).into_owned()),
+        _ => bad(v),
+    }
+}
+
+/// C `truename` (Unix): absolute name built from the current directory,
+/// peeling leading `../` and `./`, without touching the file system.
+fn truename_of(name: &str) -> String {
+    let p = Path::new(name);
+    if p.is_absolute() {
+        return name.to_string();
+    }
+    let mut dir = std::env::current_dir().unwrap_or_default();
+    let mut rest = name;
+    loop {
+        if let Some(r) = rest.strip_prefix("../") {
+            dir.pop();
+            rest = r;
+        } else if let Some(r) = rest.strip_prefix("./") {
+            rest = r;
+        } else {
+            break;
+        }
+    }
+    dir.join(rest).to_string_lossy().into_owned()
+}
+
+/// C `renamebackup`: rename `name` to the same name with a `.bak` extension.
+fn rename_backup(name: &str) -> bool {
+    let bak = Path::new(name).with_extension("bak");
+    let _ = std::fs::remove_file(&bak);
+    std::fs::rename(name, bak).is_ok()
+}
+
+#[derive(PartialEq)]
+enum Action {
+    Nil,
+    Err,
+    Rename,
+    Over,
+    Append,
+    Super,
+    Create,
+}
+
+/// C `xopen`: `(open name &key :direction :element-type :if-exists :if-does-not-exist)`.
+pub fn open(it: &mut Interp, args: &[Value]) -> LResult {
+    let mut a = Args::new(args);
+    let fname = a.next()?;
+    let name = file_name(it, fname)?;
+    let [dir, etype, exists, nexists] = a.keys(
+        it,
+        [
+            ":DIRECTION",
+            ":ELEMENT-TYPE",
+            ":IF-EXISTS",
+            ":IF-DOES-NOT-EXIST",
+        ],
+    )?;
+    let kw = |it: &mut Interp, v: Value, n: &str| v == it.enter(n);
+    let invalid = |v: Value| crate::value::error("invalid argument", v);
+    let (read, write) = match dir {
+        None => (true, false),
+        Some(v) if kw(it, v, ":INPUT") => (true, false),
+        Some(v) if kw(it, v, ":OUTPUT") => (false, true),
+        Some(v) if kw(it, v, ":IO") => (true, true),
+        Some(v) if kw(it, v, ":PROBE") => (false, false),
+        Some(v) => return invalid(v),
+    };
+    let (mut bsiz, mut unsigned) = (0, false);
+    if let Some(t) = etype.filter(|&t| !kw(it, t, "CHARACTER")) {
+        let (sbyte, ubyte) = (it.enter("SIGNED-BYTE"), it.enter("UNSIGNED-BYTE"));
+        let mut nbits = 8;
+        unsigned = true;
+        if t == sbyte {
+            unsigned = false;
+        } else if it.is_cons(t) && (it.car(t) == sbyte || it.car(t) == ubyte) {
+            let r = it.cdr(t);
+            match (
+                it.is_cons(r).then(|| it.car(r)),
+                it.is_cons(r).then(|| it.cdr(r)),
+            ) {
+                (Some(Value::Fixnum(n)), Some(Value::Nil)) => nbits = n,
+                _ => return invalid(t),
+            }
+            unsigned = it.car(t) == ubyte;
+        } else if t != ubyte && !kw(it, t, "FIXNUM") {
+            return invalid(t);
+        }
+        if nbits <= 0 || nbits % 8 != 0 || nbits > 32 * 32767 {
+            return invalid(t);
+        }
+        bsiz = (nbits / 8) as usize;
+    }
+    let exist = match exists {
+        Some(v) if write && !kw(it, v, ":RENAME") && !kw(it, v, ":NEW-VERSION") => {
+            if v.is_nil() {
+                Action::Nil
+            } else if kw(it, v, ":ERROR") {
+                Action::Err
+            } else if kw(it, v, ":OVERWRITE") {
+                Action::Over
+            } else if kw(it, v, ":APPEND") {
+                Action::Append
+            } else if kw(it, v, ":SUPERSEDE") || kw(it, v, ":RENAME-AND-DELETE") {
+                Action::Super
+            } else {
+                return invalid(v);
+            }
+        }
+        _ => Action::Rename,
+    };
+    let nexist = match nexists {
+        Some(Value::Nil) => Action::Nil,
+        Some(v) if kw(it, v, ":ERROR") => Action::Err,
+        Some(v) if kw(it, v, ":CREATE") => Action::Create,
+        Some(v) => return invalid(v),
+        None if (read && !write) || exist == Action::Over || exist == Action::Append => Action::Err,
+        None if write => Action::Create,
+        None => Action::Nil,
+    };
+
+    let mut f = std::fs::OpenOptions::new()
+        .read(true)
+        .write(write)
+        .open(&name)
+        .ok();
+    if let Some(file) = &mut f {
+        if write {
+            match exist {
+                Action::Err => return crate::value::error("file exists", fname),
+                Action::Rename => {
+                    f = None;
+                    if !rename_backup(&name) {
+                        return crate::value::error("couldn't create backup file", fname);
+                    }
+                }
+                Action::Append => {
+                    let _ = file.seek(SeekFrom::End(0));
+                }
+                Action::Super => f = None,
+                Action::Nil => return Ok(Value::Nil),
+                _ => {}
+            }
+        }
+    } else {
+        match nexist {
+            Action::Err => return crate::value::error("file does not exist", fname),
+            Action::Nil => return Ok(Value::Nil),
+            _ => {}
+        }
+    }
+    let f = match f {
+        Some(f) => f,
+        None => std::fs::OpenOptions::new()
+            .read(read)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&name)
+            .or_else(|_| crate::value::error("couldn't create file", fname))?,
+    };
+    if !read && !write {
+        return Ok(it.heap.alloc(Obj::Stream(Stream::Closed))); // probe
+    }
+    let disk = Disk {
+        f,
+        name: truename_of(&name),
+        read,
+        write,
+        bsiz,
+        unsigned,
+        buf: Vec::new(),
+        bpos: 0,
+        back: None,
+        col: 0,
+    };
+    Ok(it.heap.alloc(Obj::Stream(Stream::Disk(Box::new(disk)))))
+}
+
+/// C `xlgastream`: any stream argument.
+fn any_stream(it: &Interp, v: Value) -> LResult {
+    if it.is_stream(v) { Ok(v) } else { bad(v) }
+}
+
+fn disk(it: &mut Interp, s: Value) -> Option<&mut Disk> {
+    match it.heap.get_mut(s) {
+        Some(Obj::Stream(Stream::Disk(d))) => Some(d),
+        _ => None,
+    }
+}
+
+/// C `xclose`.
+pub fn close(it: &mut Interp, args: &[Value]) -> LResult {
+    let s = any_stream(it, one(args)?)?;
+    let Some(Obj::Stream(st)) = it.heap.get_mut(s) else {
+        unreachable!()
+    };
+    if matches!(st, Stream::Closed | Stream::Console) {
+        return Ok(Value::Nil);
+    }
+    *st = Stream::Closed;
+    Ok(it.s.t)
+}
+
+/// C `xfileposition`: `(file-position stream [pos])`, in elements for binary files.
+pub fn file_position(it: &mut Interp, args: &[Value]) -> LResult {
+    let mut a = Args::new(args);
+    let s = any_stream(it, a.next()?)?;
+    let pos = a.opt();
+    a.done()?;
+    if matches!(it.heap.get(s), Some(Obj::Stream(Stream::Closed))) {
+        return crate::value::fail("file not open");
+    }
+    let (k_start, k_end, t) = (it.enter(":START"), it.enter(":END"), it.s.t);
+    let Some(d) = disk(it, s) else {
+        return Ok(Value::Nil);
+    };
+    let bsiz = d.bsiz.max(1) as i64;
+    let Some(pos) = pos else {
+        return Ok(Value::Fixnum(d.pos() as i64 / bsiz));
+    };
+    let to = match pos {
+        _ if pos == k_end => SeekFrom::End(0),
+        _ if pos == k_start => SeekFrom::Start(0),
+        Value::Fixnum(n) => {
+            let i = n * bsiz;
+            if i < 0 || i as u64 > d.len() {
+                return crate::value::error("position outside of file", pos);
+            }
+            SeekFrom::Start(i as u64)
+        }
+        _ => return bad(pos),
+    };
+    Ok(if d.seek(to) { t } else { Value::Nil })
+}
+
+/// C `xfilelength`.
+pub fn file_length(it: &mut Interp, args: &[Value]) -> LResult {
+    let s = any_stream(it, one(args)?)?;
+    if matches!(it.heap.get(s), Some(Obj::Stream(Stream::Closed))) {
+        return crate::value::fail("file not open");
+    }
+    Ok(disk(it, s).map_or(Value::Nil, |d| {
+        Value::Fixnum((d.len() / d.bsiz.max(1) as u64) as i64)
+    }))
+}
+
+fn binary_arg(it: &mut Interp, a: &mut Args, output: bool) -> LResult<(Value, usize, bool)> {
+    let s = stream_arg(it, Some(a.next()?), output)?;
+    match disk(it, s) {
+        Some(d) if d.bsiz > 0 => Ok((s, d.bsiz, d.unsigned)),
+        _ => crate::value::fail("not a binary file"),
+    }
+}
+
+/// C `xrdbyte`: little-endian elements of `bsiz` bytes.
+pub fn read_byte(it: &mut Interp, args: &[Value]) -> LResult {
+    let mut a = Args::new(args);
+    let (s, bsiz, unsigned) = binary_arg(it, &mut a, false)?;
+    let eof_error = a.opt().is_none_or(|v| !v.is_nil());
+    let eof = a.opt().unwrap_or(Value::Nil);
+    a.done()?;
+    let mut bytes = Vec::with_capacity(bsiz);
+    for _ in 0..bsiz {
+        match it.getc(s) {
+            Some(c) => bytes.push(c),
+            None => return eof_value(eof_error, eof),
+        }
+    }
+    let n = if unsigned {
+        num_bigint::BigInt::from_bytes_le(num_bigint::Sign::Plus, &bytes)
+    } else {
+        num_bigint::BigInt::from_signed_bytes_le(&bytes)
+    };
+    Ok(it.mk(crate::number::int(n)))
+}
+
+/// C `xwrbyte`: the low `bsiz` bytes of the two's complement value.
+pub fn write_byte(it: &mut Interp, args: &[Value]) -> LResult {
+    let mut a = Args::new(args);
+    let v = a.next()?;
+    let n = match it.num(v) {
+        Some(crate::number::Num::Fix(i)) => num_bigint::BigInt::from(i),
+        Some(crate::number::Num::Big(b)) => b,
+        _ => return bad(v),
+    };
+    let (s, bsiz, unsigned) = binary_arg(it, &mut a, true)?;
+    a.done()?;
+    if unsigned && n.sign() == num_bigint::Sign::Minus {
+        return crate::value::error("Can't do unsigned write-byte of", v);
+    }
+    let fill = if n.sign() == num_bigint::Sign::Minus {
+        0xff
+    } else {
+        0
+    };
+    let mut bytes = n.to_signed_bytes_le();
+    bytes.resize(bsiz, fill);
+    it.put(s, &bytes);
+    Ok(v)
+}
+
+fn stream_flag(it: &mut Interp, args: &[Value], f: fn(&Stream) -> bool) -> LResult {
+    let s = any_stream(it, one(args)?)?;
+    let Some(Obj::Stream(st)) = it.heap.get(s) else {
+        unreachable!()
+    };
+    let b = f(st);
+    Ok(crate::builtins::bool_val(it, b))
+}
+
+/// C `xopenstreamp`.
+pub fn open_stream_p(it: &mut Interp, args: &[Value]) -> LResult {
+    stream_flag(it, args, |s| !matches!(s, Stream::Closed))
+}
+
+/// C `xinputstreamp`.
+pub fn input_stream_p(it: &mut Interp, args: &[Value]) -> LResult {
+    stream_flag(it, args, |s| match s {
+        Stream::Disk(d) => d.read,
+        Stream::Closed | Stream::Stdout { .. } => false,
+        _ => true,
+    })
+}
+
+/// C `xoutputstreamp`.
+pub fn output_stream_p(it: &mut Interp, args: &[Value]) -> LResult {
+    stream_flag(it, args, |s| match s {
+        Stream::Disk(d) => d.write,
+        Stream::Closed | Stream::Stdin | Stream::File(_) => false,
+        _ => true,
+    })
+}
+
+/// C `xtruename`.
+pub fn truename(it: &mut Interp, args: &[Value]) -> LResult {
+    let name = file_name(it, one(args)?)?;
+    Ok(it.make_string(truename_of(&name).as_bytes()))
+}
+
+/// C `xdeletefile`: a file stream is closed first. Only a permission error fails.
+pub fn delete_file(it: &mut Interp, args: &[Value]) -> LResult {
+    let v = one(args)?;
+    let name = match it.heap.get_mut(v) {
+        Some(Obj::Stream(st @ Stream::Disk(_))) => {
+            let Stream::Disk(d) = std::mem::replace(st, Stream::Closed) else {
+                unreachable!()
+            };
+            d.name
+        }
+        _ => file_name(it, v)?,
+    };
+    match std::fs::remove_file(&name) {
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            crate::value::error("cannot delete file", v)
+        }
+        _ => Ok(it.s.t),
+    }
+}
+
+/// C `xsystem`: T on exit status 0, else the status.
+pub fn system(it: &mut Interp, args: &[Value]) -> LResult {
+    let cmd = string_arg(it, one(args)?)?;
+    match crate::os::system(&String::from_utf8_lossy(&cmd)) {
+        Ok(0) => Ok(it.s.t),
+        Ok(n) => Ok(Value::Fixnum(n as i64)),
+        Err(_) => crate::value::fail("error in system call"),
+    }
 }

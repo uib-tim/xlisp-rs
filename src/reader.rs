@@ -602,7 +602,7 @@ impl Interp {
         if buf.is_empty() {
             return fail("zero length name");
         }
-        if !matches!(self.tentry(last), Syntax::White) {
+        if self.read_pw || !matches!(self.tentry(last), Syntax::White) {
             self.ungetc(inp, last);
         }
         Ok((buf, esc, pack))
@@ -785,7 +785,7 @@ impl Interp {
                 break;
             }
         }
-        if !matches!(self.tentry(ch), Syntax::White) {
+        if self.read_pw || !matches!(self.tentry(ch), Syntax::White) {
             self.ungetc(inp, ch);
         }
         if digits == 0 {

@@ -29,3 +29,25 @@ pub fn real_ticks() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as i64)
 }
+
+/// C `xsystem`: run `cmd` in the shell (`sh -c`, `cmd /C` on Windows), or an
+/// interactive shell (`$SHELL`, `%COMSPEC%`) when it is empty. Returns the exit code.
+/// ponytail: C returns the raw wait status for a non-empty command; we return the exit code.
+pub fn system(cmd: &str) -> std::io::Result<i32> {
+    use std::process::Command;
+    let mut c = if cmd.is_empty() {
+        let var = if cfg!(windows) { "COMSPEC" } else { "SHELL" };
+        let sh = std::env::var_os(var).ok_or(std::io::ErrorKind::NotFound)?;
+        Command::new(sh)
+    } else if cfg!(windows) {
+        let mut c = Command::new("cmd");
+        c.args(["/C", cmd]);
+        c
+    } else {
+        let mut c = Command::new("sh");
+        c.args(["-c", cmd]);
+        c
+    };
+    let _ = std::io::Write::flush(&mut std::io::stdout());
+    Ok(c.status()?.code().unwrap_or(-1))
+}

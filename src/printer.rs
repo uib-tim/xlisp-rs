@@ -175,6 +175,22 @@ impl Interp {
                     Stream::Stdout { .. } => "Stdout-Stream",
                     Stream::File(_) => "Input-Stream",
                     Stream::Unnamed(_) => "Unnamed-Stream",
+                    // C FILETABLE format; ponytail: slot number is always 3 (C: filetab index + 1).
+                    Stream::Disk(d) => {
+                        let dir = match (d.read, d.write) {
+                            (true, false) => "Input-Stream",
+                            (false, true) => "Output-Stream",
+                            _ => "IO-Stream",
+                        };
+                        let kind = match (d.bsiz, d.unsigned) {
+                            (0, _) => "Character".to_string(),
+                            (n, u) => {
+                                format!("{}-Byte-{}", if u { "Unsigned" } else { "Signed" }, n * 8)
+                            }
+                        };
+                        let s = format!("#<{kind}-{dir} 3:\"{}\">", d.name);
+                        return out.extend_from_slice(s.as_bytes());
+                    }
                 };
                 out.extend_from_slice(format!("#<{tag}: #{:x}>", address(v)).as_bytes());
             }

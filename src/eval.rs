@@ -1246,6 +1246,16 @@ mod tests {
     }
 
     #[test]
+    fn read_preserving_whitespace_and_streams() {
+        assert_eq!(
+            run("(progn (setq s (make-string-input-stream \"ab cd\")) nil) \
+                 (read-preserving-whitespace s) (read-char s) (input-stream-p s) \
+                 (close s) (open-stream-p s) (file-position *terminal-io*)"),
+            "NIL AB #\\Space T T NIL NIL"
+        );
+    }
+
+    #[test]
     fn errset_macroexpand_and_displacement() {
         assert_eq!(
             run(
