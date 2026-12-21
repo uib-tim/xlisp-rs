@@ -289,7 +289,14 @@ impl Interp {
                     self.eval(expr)?
                 }
             }
-            b's' | b'S' => return fail("#S not supported yet"),
+            b's' | b'S' => {
+                let list = self.read_required(inp)?;
+                if self.suppressed() {
+                    Value::Nil
+                } else {
+                    crate::structs::read_struct(self, list)?
+                }
+            }
             b'c' | b'C' => {
                 let list = self.read_required(inp)?;
                 if self.suppressed() {

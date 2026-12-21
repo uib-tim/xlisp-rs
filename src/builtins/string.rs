@@ -192,7 +192,32 @@ str_cmps! {
 
 // --- case conversion and trimming ---
 
-fn change_case(it: &mut Interp, args: &[Value], upper: bool, destructive: bool) -> LResult {
+/// C `changecase` / FORMAT `case_convert_print`: `U`p, `D`own, `C`apitalize
+/// every word, or `S` (FORMAT ~@( ): capitalize the first word only.
+/// Digits end a word for `C`, as in C.
+pub fn convert_case(s: &mut [u8], fcn: u8) {
+    let mut lastspace = true;
+    for c in s {
+        match fcn {
+            b'U' => c.make_ascii_uppercase(),
+            b'D' => c.make_ascii_lowercase(),
+            _ => {
+                if lastspace && c.is_ascii_lowercase() {
+                    c.make_ascii_uppercase();
+                } else if !lastspace && c.is_ascii_uppercase() {
+                    c.make_ascii_lowercase();
+                }
+                if fcn == b'C' {
+                    lastspace = !c.is_ascii_alphabetic();
+                } else if c.is_ascii_uppercase() {
+                    lastspace = false;
+                }
+            }
+        }
+    }
+}
+
+fn change_case(it: &mut Interp, args: &[Value], fcn: u8, destructive: bool) -> LResult {
     let mut a = Args::new(args);
     let src = a.next()?;
     let mut s = if destructive {
@@ -202,13 +227,7 @@ fn change_case(it: &mut Interp, args: &[Value], upper: bool, destructive: bool) 
     };
     let [start, end] = a.keys(it, [":START", ":END"])?;
     let (st, en) = bounds(start, end, s.len())?;
-    for c in &mut s[st..en] {
-        *c = if upper {
-            c.to_ascii_uppercase()
-        } else {
-            c.to_ascii_lowercase()
-        };
-    }
+    convert_case(&mut s[st..en], fcn);
     if destructive {
         if let Some(Obj::Str(old)) = it.heap.get_mut(src) {
             *old = s;
@@ -220,19 +239,27 @@ fn change_case(it: &mut Interp, args: &[Value], upper: bool, destructive: bool) 
 }
 
 pub fn string_upcase(it: &mut Interp, args: &[Value]) -> LResult {
-    change_case(it, args, true, false)
+    change_case(it, args, b'U', false)
 }
 
 pub fn string_downcase(it: &mut Interp, args: &[Value]) -> LResult {
-    change_case(it, args, false, false)
+    change_case(it, args, b'D', false)
+}
+
+pub fn string_capitalize(it: &mut Interp, args: &[Value]) -> LResult {
+    change_case(it, args, b'C', false)
 }
 
 pub fn nstring_upcase(it: &mut Interp, args: &[Value]) -> LResult {
-    change_case(it, args, true, true)
+    change_case(it, args, b'U', true)
 }
 
 pub fn nstring_downcase(it: &mut Interp, args: &[Value]) -> LResult {
-    change_case(it, args, false, true)
+    change_case(it, args, b'D', true)
+}
+
+pub fn nstring_capitalize(it: &mut Interp, args: &[Value]) -> LResult {
+    change_case(it, args, b'C', true)
 }
 
 fn trim(it: &mut Interp, args: &[Value], left: bool, right: bool) -> LResult {
