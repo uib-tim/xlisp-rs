@@ -19,10 +19,6 @@ mod value;
 use interp::Interp;
 use value::{LResult, Unwind, Value};
 
-const BANNER: &str = "XLISP-PLUS version 3.05\n\
-Portions Copyright (c) 1988, by David Betz.\n\
-Modified by Thomas Almy and others.";
-
 fn main() {
     let repl = std::thread::Builder::new()
         .stack_size(eval::STACK_SIZE)
@@ -82,7 +78,7 @@ fn run() -> i32 {
     };
     let mut it = Interp::new();
     if it.stdin_tty {
-        eprintln!("{BANNER}\nxlisp-rs {}", env!("CARGO_PKG_VERSION"));
+        eprintln!("XLISP-PLUS version  {}", env!("CARGO_PKG_VERSION"));
     }
     let line: Vec<Value> = args.iter().map(|a| it.make_string(a.as_bytes())).collect();
     let line = it.list(&line);
