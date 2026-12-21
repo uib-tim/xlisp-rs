@@ -66,8 +66,12 @@ cargo run --release -- req/lsp/fib.lsp
 
 Integration tests (in `tests/`) run the binary with `XLPATH=req/lsp` and:
 
-1. load `req/lsp/init.lsp`, then each file in `req/lsp/verify/`; the run fails if output contains `***** Failed test`.
-2. load the Euler files in `xlisp_euler/` and compare results (slow ones behind `#[ignore]`).
+1. `tests/verify.rs`: one test per file in `req/lsp/verify/`. Loads `init.lsp`, then the
+   `makewks.lsp` core (`common`, `common2`, `classes`, `collections`, `loop`), then the file.
+   Fails on `***** Failed test`, `* expected `, `error: `, or if the run does not finish.
+   Tests start as `#[ignore]`; **remove the `#[ignore]` when a milestone makes a file pass.**
+   See progress with `cargo test --test verify -- --ignored`.
+2. (later) load the Euler files in `xlisp_euler/` and compare results (slow ones behind `#[ignore]`).
 
 Before considering a change done: `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test`.
 
