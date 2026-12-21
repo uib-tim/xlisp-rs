@@ -89,9 +89,6 @@ fn run() -> i32 {
     let cl = it.enter("*COMMAND-LINE*");
     it.set_value(cl, line);
 
-    // C: an error during startup goes to the top level (or the break loop).
-    let r = it.load("init.lsp", true, false);
-    toplevel_error(&mut it, r, opts.batch);
     let lfa = it.enter("*LOAD-FILE-ARGUMENTS*");
     if !it.value(lfa).is_nil() {
         for f in &opts.files {
