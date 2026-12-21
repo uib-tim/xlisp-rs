@@ -3,5 +3,5 @@
 version = 4
 
 [[package]]
-name = "xlisp-rs"
+name = "xlisp"
 version = "0.1.0"
