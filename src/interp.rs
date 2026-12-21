@@ -29,6 +29,8 @@ pub struct Syms {
     pub read_base: Value,
     pub print_base: Value,
     pub hash_table: Value,
+    pub tracelist: Value,
+    pub trace_output: Value,
     /// DEFSTRUCT: slot descriptions and print function properties, and the
     /// internal parameter names S and X of the generated functions.
     pub sslots: Value,
@@ -135,6 +137,8 @@ pub struct Interp {
     /// with a `:PRIN1` method, structures with a print function):
     /// (offset in the output, value, print level). `print_to_vec` runs them.
     pub print_pending: std::cell::RefCell<Vec<(usize, Value, i64)>>,
+    /// C `xltrcindent`: nesting of traced calls.
+    pub trace_indent: usize,
 }
 
 impl Interp {
@@ -157,6 +161,7 @@ impl Interp {
             depth: 0,
             results: None,
             print_pending: Default::default(),
+            trace_indent: 0,
             gc_threshold: crate::gc::MIN_THRESHOLD,
             gc_stress: std::env::var_os("XLISP_GC_STRESS").is_some(),
             stdin: Input::new(io::stdin().lock()),
@@ -169,6 +174,11 @@ impl Interp {
         it.init_streams();
         it.init_builtins();
         it.init_objects();
+        it.init_random();
+        crate::os::init_clock();
+        let tps = it.enter("INTERNAL-TIME-UNITS-PER-SECOND");
+        it.set_special(tps, Value::Fixnum(crate::os::TICKS_PER_SECOND));
+        it.symbol_mut(tps).unwrap().constant = true;
         it
     }
 
@@ -198,6 +208,8 @@ impl Interp {
             read_base: self.enter("*READ-BASE*"),
             print_base: self.enter("*PRINT-BASE*"),
             hash_table: self.enter("HASH-TABLE"),
+            tracelist: self.enter("*TRACELIST*"),
+            trace_output: self.enter("*TRACE-OUTPUT*"),
             sslots: self.enter("*STRUCT-SLOTS*"),
             prntfunc: self.enter("*STRUCT-PRINT-FUNCTION*"),
             s: self.intern(b"S", self.xlisp_pack),
@@ -328,6 +340,7 @@ impl Interp {
         });
         self.depth = 0;
         self.results = None;
+        self.trace_indent = 0;
     }
 
     /// All values of an evaluation that returned `v`.

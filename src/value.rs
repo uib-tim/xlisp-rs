@@ -174,6 +174,9 @@ pub enum Unwind {
         id: i64,
         tag: Value,
     },
+    /// TOP-LEVEL or CLEAN-UP (C `xltoplevel`/`xlcleanup`): back to the REPL,
+    /// abandoning the files being loaded from the command line.
+    TopLevel,
 }
 
 pub type LResult<T = Value> = Result<T, Unwind>;

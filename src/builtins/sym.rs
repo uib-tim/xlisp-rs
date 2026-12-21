@@ -632,3 +632,12 @@ pub fn package_name(it: &mut Interp, args: &[Value]) -> LResult {
     let name = it.package_name(pack).to_vec();
     Ok(it.make_string(&name))
 }
+
+/// `(getf plist prop [default])`.
+pub fn getf(it: &mut Interp, args: &[Value]) -> LResult {
+    let mut a = Args::new(args);
+    let (plist, prop) = (a.next()?, a.next()?);
+    let default = a.opt().unwrap_or(Value::Nil);
+    a.done()?;
+    Ok(it.find_prop(plist, prop).map_or(default, |c| it.car(c)))
+}

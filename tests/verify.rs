@@ -85,7 +85,7 @@ verify_tests! {
     verbind => "verbind.lsp",       // 4
     verseq => "verseq.lsp",         // 4
     verstruc => "verstruc.lsp",     // 4
-    #[ignore = "needs TRACE"]
+    #[ignore = "needs OPEN (file streams)"]
     verprin => "verprin.lsp",       // 4
     formattest => "formattest.lsp", // 4 (smoke only: results are not self-checked)
     verround => "verround.lsp",     // 5

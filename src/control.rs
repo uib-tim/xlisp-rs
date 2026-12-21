@@ -924,6 +924,33 @@ fn set_place(it: &mut Interp, place: Value, val: Value) -> LResult {
         } else {
             set_element(it, seq, i, index, val)?;
         }
+    } else if fun == it.enter("GETF") {
+        // (setf (getf plist-place prop [default]) val)
+        let plist_place = it.car(rest);
+        if !it.is_symbol(plist_place) && !it.is_cons(plist_place) {
+            return error("bad place form", plist_place);
+        }
+        let plist = eval_arg(it, &mut rest)?;
+        it.stack.push(plist);
+        let prop = eval_arg(it, &mut rest)?;
+        it.stack.push(prop);
+        if more(it, rest) {
+            rest = it.cdr(rest);
+        }
+        last(it, rest)?;
+        match it.find_prop(plist, prop) {
+            Some(cell) => it.set_car(cell, val),
+            None => {
+                let tail = it.cons(val, plist);
+                let new = it.cons(prop, tail);
+                it.stack.push(new);
+                if it.is_symbol(plist_place) {
+                    it.set_var(plist_place, new)?;
+                } else {
+                    set_place(it, plist_place, new)?;
+                }
+            }
+        }
     } else if fun == it.s.gethash {
         let key = eval_arg(it, &mut rest)?;
         it.stack.push(key);
@@ -995,4 +1022,104 @@ fn set_element(it: &mut Interp, arr: Value, i: i64, index: Value, val: Value) ->
         _ => return error("bad argument type", arr),
     }
     Ok(())
+}
+
+/// C `xpsetf`: evaluate every value, then store them (last pair first, as C).
+pub fn psetf(it: &mut Interp, mut args: Value) -> LResult {
+    let sp = it.stack.len();
+    let mut pairs = Vec::new();
+    let r = (|| {
+        while more(it, args) {
+            let mut place = arg(it, &mut args)?;
+            if it.is_cons(place) {
+                place = it.macroexpand(place)?;
+            }
+            if !it.is_symbol(place) && !it.is_cons(place) {
+                return fail("bad place form");
+            }
+            it.stack.push(place);
+            let v = eval_arg(it, &mut args)?;
+            it.stack.push(v);
+            pairs.push((place, v));
+        }
+        for &(place, v) in pairs.iter().rev() {
+            set_place(it, place, v)?;
+        }
+        Ok(Value::Nil)
+    })();
+    it.stack.truncate(sp);
+    r
+}
+
+/// C `xtrace` (special form): add the unevaluated names to `*TRACELIST*`.
+pub fn trace(it: &mut Interp, mut args: Value) -> LResult {
+    let tl = it.s.tracelist;
+    while more(it, args) {
+        let f = sym_arg(it, &mut args)?;
+        let list = it.value(tl);
+        if !it.list_items(list).contains(&f) {
+            let l = it.cons(f, list);
+            it.set_value(tl, l);
+        }
+    }
+    Ok(it.value(tl))
+}
+
+/// C `xuntrace`: remove the names, or all of them when none is given.
+pub fn untrace(it: &mut Interp, mut args: Value) -> LResult {
+    let tl = it.s.tracelist;
+    if !more(it, args) {
+        it.set_value(tl, Value::Nil);
+        return Ok(Value::Nil);
+    }
+    while more(it, args) {
+        let f = sym_arg(it, &mut args)?;
+        let kept: Vec<Value> = it
+            .list_items(it.value(tl))
+            .into_iter()
+            .filter(|&x| x != f)
+            .collect();
+        let l = it.list(&kept);
+        it.set_value(tl, l);
+    }
+    Ok(it.value(tl))
+}
+
+/// C `xtime` (special form): evaluate, then report the time on `*TRACE-OUTPUT*`.
+pub fn time(it: &mut Interp, mut args: Value) -> LResult {
+    let expr = arg(it, &mut args)?;
+    last(it, args)?;
+    let (run, real) = (crate::os::run_ticks(), crate::os::real_ticks());
+    let v = it.eval(expr)?;
+    let tps = crate::os::TICKS_PER_SECOND as f64;
+    let user = (crate::os::run_ticks() - run) as f64 / tps;
+    let real = (crate::os::real_ticks() - real).abs() as f64 / tps;
+    let msg = format!("System CPU 0.00 sec., User CPU {user:.2} sec., Real {real:.2} sec.\n");
+    let saved = it.results.take();
+    let out = it.value(it.s.trace_output);
+    it.put(out, msg.as_bytes());
+    it.results = saved;
+    Ok(v)
+}
+
+/// C `xtoplevel`: back to the top level.
+pub fn top_level(it: &mut Interp, args: &[Value]) -> LResult {
+    crate::builtins::nargs(args, 0)?;
+    let dbg = it.std_stream("*DEBUG-IO*");
+    it.put(dbg, b"[ back to top level ]\n");
+    Err(Unwind::TopLevel)
+}
+
+/// C `xlcleanup`. ponytail: no break loops yet, so this also goes to the top level.
+pub fn clean_up(it: &mut Interp, args: &[Value]) -> LResult {
+    crate::builtins::nargs(args, 0)?;
+    let dbg = it.std_stream("*DEBUG-IO*");
+    it.put(dbg, b"[ back to previous break level ]\n");
+    Err(Unwind::TopLevel)
+}
+
+/// C `xlcontinue`: only meaningful in a break loop.
+pub fn continue_(_: &mut Interp, args: &[Value]) -> LResult {
+    crate::builtins::nargs(args, 0)?;
+    fail("not in a break loop")
 }
