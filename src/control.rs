@@ -1,0 +1,715 @@
+//! Special forms (C: xlcont.c, DEFVAR & co. from xlsys.c).
+//!
+//! Each special form gets its unevaluated argument list, which stays rooted
+//! because the whole form is on the GC stack while it runs.
+
+use crate::eval::unwind_values;
+use crate::interp::{Ctx, Interp};
+use crate::value::{LResult, Unwind, Value, error, fail};
+
+// --- argument helpers (C xlgetarg & co.) ---
+
+/// Next argument, or "too few arguments".
+fn arg(it: &Interp, args: &mut Value) -> LResult {
+    if !it.is_cons(*args) {
+        return fail("too few arguments");
+    }
+    let a = it.car(*args);
+    *args = it.cdr(*args);
+    Ok(a)
+}
+
+/// C `xllastarg`.
+fn last(it: &Interp, args: Value) -> LResult<()> {
+    if it.is_cons(args) {
+        return fail("too many arguments");
+    }
+    Ok(())
+}
+
+fn more(it: &Interp, args: Value) -> bool {
+    it.is_cons(args)
+}
+
+/// C `xlgasymbol`.
+fn sym_arg(it: &Interp, args: &mut Value) -> LResult {
+    let a = arg(it, args)?;
+    if !it.is_symbol(a) {
+        return error("bad argument type", a);
+    }
+    Ok(a)
+}
+
+/// C `xlgalist`.
+fn list_arg(it: &Interp, args: &mut Value) -> LResult {
+    let a = arg(it, args)?;
+    if !it.is_list(a) {
+        return error("bad argument type", a);
+    }
+    Ok(a)
+}
+
+/// Optional evaluated argument, NIL when absent.
+fn opt_eval(it: &mut Interp, args: &mut Value) -> LResult {
+    if more(it, *args) {
+        let a = arg(it, args)?;
+        it.eval(a)
+    } else {
+        Ok(Value::Nil)
+    }
+}
+
+// --- quoting and functions ---
+
+pub fn quote(it: &mut Interp, mut args: Value) -> LResult {
+    let v = arg(it, &mut args)?;
+    last(it, args)?;
+    Ok(v)
+}
+
+pub fn function(it: &mut Interp, mut args: Value) -> LResult {
+    let v = arg(it, &mut args)?;
+    last(it, args)?;
+    if it.is_cons(v) && it.car(v) == it.s.lambda && it.is_cons(it.cdr(v)) {
+        let rest = it.cdr(v);
+        let (fargs, body) = (it.car(rest), it.cdr(rest));
+        it.make_closure(Value::Nil, false, fargs, body, it.env, it.fenv)
+    } else if it.is_symbol(v) {
+        it.get_fun(v)
+    } else {
+        error("not a function", v)
+    }
+}
+
+pub fn lambda(it: &mut Interp, mut args: Value) -> LResult {
+    let fargs = list_arg(it, &mut args)?;
+    it.make_closure(Value::Nil, false, fargs, args, it.env, it.fenv)
+}
+
+pub fn defun(it: &mut Interp, mut args: Value) -> LResult {
+    let sym = sym_arg(it, &mut args)?;
+    let fargs = list_arg(it, &mut args)?;
+    let f = it.make_closure(sym, false, fargs, args, it.env, it.fenv)?;
+    it.set_function(sym, f);
+    Ok(sym)
+}
+
+pub fn defmacro(it: &mut Interp, mut args: Value) -> LResult {
+    let sym = sym_arg(it, &mut args)?;
+    let fargs = list_arg(it, &mut args)?;
+    let f = it.make_closure(sym, true, fargs, args, Value::Nil, Value::Nil)?;
+    it.set_function(sym, f);
+    Ok(sym)
+}
+
+pub fn backquote(it: &mut Interp, mut args: Value) -> LResult {
+    let expr = arg(it, &mut args)?;
+    last(it, args)?;
+    let sp = it.stack.len();
+    let r = bquote(it, expr);
+    it.stack.truncate(sp);
+    r
+}
+
+/// C `bquote1`. Partial results are pushed on the stack.
+fn bquote(it: &mut Interp, expr: Value) -> LResult {
+    if !it.is_cons(expr) {
+        return Ok(expr);
+    }
+    let head = it.car(expr);
+    if head == it.s.comma {
+        let rest = it.cdr(expr);
+        if !it.is_cons(rest) {
+            return fail("bad comma expression");
+        }
+        return it.eval(it.car(rest));
+    }
+    if it.is_cons(head) && it.car(head) == it.s.comma_at {
+        let rest = it.cdr(head);
+        if !it.is_cons(rest) {
+            return fail("bad comma-at expression");
+        }
+        let spliced = it.eval(it.car(rest))?;
+        if !it.is_list(spliced) {
+            return error("not a list", spliced);
+        }
+        it.stack.push(spliced);
+        let tail = bquote(it, it.cdr(expr))?;
+        let items = it.list_items(spliced);
+        return Ok(items.iter().rev().fold(tail, |acc, &x| it.cons(x, acc)));
+    }
+    let a = bquote(it, head)?;
+    it.stack.push(a);
+    let d = bquote(it, it.cdr(expr))?;
+    Ok(it.cons(a, d))
+}
+
+// --- assignment and definitions ---
+
+pub fn setq(it: &mut Interp, mut args: Value) -> LResult {
+    let mut val = Value::Nil;
+    while more(it, args) {
+        let sym = sym_arg(it, &mut args)?;
+        let form = arg(it, &mut args)?;
+        val = it.eval(form)?;
+        it.set_var(sym, val)?;
+    }
+    Ok(val)
+}
+
+pub fn psetq(it: &mut Interp, mut args: Value) -> LResult {
+    let sp = it.stack.len();
+    let mut pairs = Vec::new();
+    while more(it, args) {
+        let sym = sym_arg(it, &mut args)?;
+        let form = arg(it, &mut args)?;
+        let val = it.eval(form)?;
+        it.stack.push(val);
+        pairs.push((sym, val));
+    }
+    // C sets them in reverse order.
+    for &(sym, val) in pairs.iter().rev() {
+        it.set_var(sym, val)?;
+    }
+    it.stack.truncate(sp);
+    Ok(Value::Nil)
+}
+
+/// Optional documentation string at the end of DEFVAR & co. (ignored, as in C).
+fn skip_doc(it: &Interp, mut args: Value) -> LResult<()> {
+    if more(it, args) {
+        arg(it, &mut args)?;
+        last(it, args)?;
+    }
+    Ok(())
+}
+
+pub fn defvar(it: &mut Interp, mut args: Value) -> LResult {
+    let sym = sym_arg(it, &mut args)?;
+    let form = if more(it, args) {
+        arg(it, &mut args)?
+    } else {
+        Value::Nil
+    };
+    skip_doc(it, args)?;
+    if it.is_constant(sym) {
+        return error("can't assign/bind to constant", sym);
+    }
+    if matches!(it.value(sym), Value::Unbound) {
+        let v = it.eval(form)?;
+        it.set_value(sym, v);
+    }
+    it.symbol_mut(sym).unwrap().special = true;
+    Ok(sym)
+}
+
+pub fn defparameter(it: &mut Interp, mut args: Value) -> LResult {
+    let sym = sym_arg(it, &mut args)?;
+    let form = arg(it, &mut args)?;
+    skip_doc(it, args)?;
+    if it.is_constant(sym) {
+        return error("can't assign/bind to constant", sym);
+    }
+    let v = it.eval(form)?;
+    it.set_value(sym, v);
+    it.symbol_mut(sym).unwrap().special = true;
+    Ok(sym)
+}
+
+pub fn defconstant(it: &mut Interp, mut args: Value) -> LResult {
+    let sym = sym_arg(it, &mut args)?;
+    let form = arg(it, &mut args)?;
+    skip_doc(it, args)?;
+    let v = it.eval(form)?;
+    if sym.is_nil() {
+        return fail("can't redefine NIL");
+    }
+    if it.is_special(sym) {
+        if !it.is_constant(sym) {
+            return error("can't make special variable into a constant", sym);
+        }
+        if !it.eql(it.value(sym), v) {
+            let name = it.print_to_vec(sym, true);
+            eprintln!(
+                "WARNING-- redefinition of constant {}",
+                String::from_utf8_lossy(&name)
+            );
+        }
+    }
+    it.set_value(sym, v);
+    let s = it.symbol_mut(sym).unwrap();
+    s.special = true;
+    s.constant = true;
+    Ok(sym)
+}
+
+// --- conditionals ---
+
+pub fn cond(it: &mut Interp, mut args: Value) -> LResult {
+    while more(it, args) {
+        let clause = arg(it, &mut args)?;
+        if !it.is_cons(clause) {
+            return error("bad cond clause", clause);
+        }
+        let test = it.eval(it.car(clause))?;
+        if !test.is_nil() {
+            let body = it.cdr(clause);
+            return if it.is_cons(body) {
+                it.eval_body(body)
+            } else {
+                Ok(test)
+            };
+        }
+    }
+    Ok(Value::Nil)
+}
+
+pub fn when(it: &mut Interp, mut args: Value) -> LResult {
+    let test = arg(it, &mut args)?;
+    if it.eval(test)?.is_nil() {
+        Ok(Value::Nil)
+    } else {
+        it.eval_body(args)
+    }
+}
+
+pub fn unless(it: &mut Interp, mut args: Value) -> LResult {
+    let test = arg(it, &mut args)?;
+    if it.eval(test)?.is_nil() {
+        it.eval_body(args)
+    } else {
+        Ok(Value::Nil)
+    }
+}
+
+pub fn if_(it: &mut Interp, mut args: Value) -> LResult {
+    let test = arg(it, &mut args)?;
+    let then = arg(it, &mut args)?;
+    let other = if more(it, args) {
+        arg(it, &mut args)?
+    } else {
+        Value::Nil
+    };
+    last(it, args)?;
+    let branch = if it.eval(test)?.is_nil() { other } else { then };
+    it.eval(branch)
+}
+
+pub fn case(it: &mut Interp, mut args: Value) -> LResult {
+    let form = arg(it, &mut args)?;
+    let key = it.eval(form)?;
+    let sp = it.stack.len();
+    it.stack.push(key);
+    let mut r = Ok(Value::Nil);
+    while more(it, args) {
+        let clause = arg(it, &mut args)?;
+        if !it.is_cons(clause) {
+            r = error("bad case clause", clause);
+            break;
+        }
+        let keys = it.car(clause);
+        let hit = (keys == it.s.t && !more(it, args))
+            || (it.is_list(keys) && it.list_items(keys).iter().any(|&k| it.eql(k, key)))
+            || it.eql(key, keys);
+        if hit {
+            r = it.eval_body(it.cdr(clause));
+            break;
+        }
+    }
+    it.stack.truncate(sp);
+    r
+}
+
+pub fn and(it: &mut Interp, mut args: Value) -> LResult {
+    let mut val = it.s.t;
+    while more(it, args) {
+        let form = arg(it, &mut args)?;
+        val = it.eval(form)?;
+        if val.is_nil() {
+            break;
+        }
+    }
+    Ok(val)
+}
+
+pub fn or(it: &mut Interp, mut args: Value) -> LResult {
+    let mut val = Value::Nil;
+    while more(it, args) {
+        let form = arg(it, &mut args)?;
+        val = it.eval(form)?;
+        if !val.is_nil() {
+            break;
+        }
+    }
+    Ok(val)
+}
+
+// --- sequencing ---
+
+pub fn progn(it: &mut Interp, args: Value) -> LResult {
+    it.eval_body(args)
+}
+
+/// C `progx`: value of the n-th form.
+fn progx(it: &mut Interp, mut args: Value, n: usize) -> LResult {
+    let sp = it.stack.len();
+    let mut val = Value::Nil;
+    let mut i = 0;
+    while more(it, args) {
+        let form = arg(it, &mut args)?;
+        let v = it.eval(form)?;
+        i += 1;
+        if i <= n {
+            val = v;
+            it.stack.push(val);
+        }
+    }
+    it.stack.truncate(sp);
+    Ok(val)
+}
+
+pub fn prog1(it: &mut Interp, args: Value) -> LResult {
+    progx(it, args, 1)
+}
+
+pub fn prog2(it: &mut Interp, args: Value) -> LResult {
+    progx(it, args, 2)
+}
+
+// --- binding forms ---
+
+/// C `dobindings`: bind `(var init)` entries into the frame `env`. Parallel
+/// bindings (`seq` false) evaluate every init first and bind specials last.
+fn do_bindings(it: &mut Interp, list: Value, env: Value, seq: bool) -> LResult<()> {
+    let mut deferred = Vec::new();
+    for bnd in it.list_items(list) {
+        let (sym, val) = if it.is_symbol(bnd) {
+            (bnd, Value::Nil)
+        } else if it.is_cons(bnd) {
+            let sym = it.car(bnd);
+            if !it.is_symbol(sym) {
+                return error("bad argument type", sym);
+            }
+            let rest = it.cdr(bnd);
+            let val = if it.is_cons(rest) {
+                it.eval(it.car(rest))?
+            } else {
+                Value::Nil
+            };
+            (sym, val)
+        } else {
+            return fail("bad binding");
+        };
+        if it.is_constant(sym) {
+            return error("can't assign/bind to constant", sym);
+        }
+        if !it.is_special(sym) {
+            it.lex_bind(sym, val, env);
+        } else if seq {
+            it.dyn_bind(sym, val);
+        } else {
+            it.stack.push(val);
+            deferred.push((sym, val));
+        }
+    }
+    for &(sym, val) in deferred.iter().rev() {
+        it.dyn_bind(sym, val);
+    }
+    Ok(())
+}
+
+/// Shared by LET/LET*, PROG/PROG* and DO/DO*: a new frame with the bindings.
+fn bind_frame(it: &mut Interp, bindings: Value, parallel: bool) -> LResult<()> {
+    let frame = it.cons(Value::Nil, it.env);
+    it.stack.push(frame);
+    if !parallel {
+        it.env = frame;
+    }
+    do_bindings(it, bindings, frame, !parallel)?;
+    it.env = frame;
+    Ok(())
+}
+
+fn let_(it: &mut Interp, mut args: Value, parallel: bool) -> LResult {
+    let bindings = list_arg(it, &mut args)?;
+    it.scoped(|it| {
+        bind_frame(it, bindings, parallel)?;
+        it.eval_body(args)
+    })
+}
+
+pub fn let_par(it: &mut Interp, args: Value) -> LResult {
+    let_(it, args, true)
+}
+
+pub fn let_seq(it: &mut Interp, args: Value) -> LResult {
+    let_(it, args, false)
+}
+
+pub fn progv(it: &mut Interp, mut args: Value) -> LResult {
+    let vars_form = arg(it, &mut args)?;
+    let vals_form = arg(it, &mut args)?;
+    it.scoped(|it| {
+        let vars = it.eval(vars_form)?;
+        if !it.is_list(vars) {
+            return error("bad argument type", vars);
+        }
+        it.stack.push(vars);
+        let vals = it.eval(vals_form)?;
+        if !it.is_list(vals) {
+            return error("bad argument type", vals);
+        }
+        it.stack.push(vals);
+        let mut vals = it.list_items(vals).into_iter();
+        for var in it.list_items(vars) {
+            if !it.is_symbol(var) {
+                return error("expecting a symbol", var);
+            }
+            if it.is_constant(var) {
+                return error("can't assign/bind to constant", var);
+            }
+            it.dyn_bind(var, vals.next().unwrap_or(Value::Unbound));
+        }
+        it.eval_body(args)
+    })
+}
+
+/// FLET, LABELS and MACROLET (C `flet`).
+fn flet_(it: &mut Interp, mut args: Value, is_macro: bool, labels: bool) -> LResult {
+    let bindings = list_arg(it, &mut args)?;
+    it.scoped(|it| {
+        it.fenv = it.cons(Value::Nil, it.fenv);
+        for mut bnd in it.list_items(bindings) {
+            let sym = sym_arg(it, &mut bnd)?;
+            let fargs = list_arg(it, &mut bnd)?;
+            let fenv = if labels { it.fenv } else { it.cdr(it.fenv) };
+            let f = it.make_closure(sym, is_macro, fargs, bnd, it.env, fenv)?;
+            it.lex_bind(sym, f, it.fenv);
+        }
+        it.eval_body(args)
+    })
+}
+
+pub fn flet(it: &mut Interp, args: Value) -> LResult {
+    flet_(it, args, false, false)
+}
+
+pub fn labels(it: &mut Interp, args: Value) -> LResult {
+    flet_(it, args, false, true)
+}
+
+pub fn macrolet(it: &mut Interp, args: Value) -> LResult {
+    flet_(it, args, true, false)
+}
+
+// --- blocks, tags, loops ---
+
+pub fn block(it: &mut Interp, mut args: Value) -> LResult {
+    let name = arg(it, &mut args)?;
+    if !it.is_symbol(name) {
+        return error("bad argument type", name);
+    }
+    it.in_block(name, |it| it.eval_body(args))
+}
+
+pub fn return_(it: &mut Interp, mut args: Value) -> LResult {
+    let val = opt_eval(it, &mut args)?;
+    last(it, args)?;
+    it.return_from(Value::Nil, val)
+}
+
+pub fn return_from(it: &mut Interp, mut args: Value) -> LResult {
+    let name = sym_arg(it, &mut args)?;
+    let val = opt_eval(it, &mut args)?;
+    last(it, args)?;
+    it.return_from(name, val)
+}
+
+pub fn tagbody(it: &mut Interp, args: Value) -> LResult {
+    it.tagbody(args)?;
+    Ok(Value::Nil)
+}
+
+pub fn go(it: &mut Interp, mut args: Value) -> LResult {
+    let tag = arg(it, &mut args)?;
+    last(it, args)?;
+    it.go(tag)
+}
+
+fn prog_(it: &mut Interp, mut args: Value, parallel: bool) -> LResult {
+    let bindings = list_arg(it, &mut args)?;
+    it.in_block(Value::Nil, |it| {
+        it.scoped(|it| {
+            bind_frame(it, bindings, parallel)?;
+            it.tagbody(args)?;
+            Ok(Value::Nil)
+        })
+    })
+}
+
+pub fn prog(it: &mut Interp, args: Value) -> LResult {
+    prog_(it, args, true)
+}
+
+pub fn prog_star(it: &mut Interp, args: Value) -> LResult {
+    prog_(it, args, false)
+}
+
+pub fn loop_(it: &mut Interp, args: Value) -> LResult {
+    let forms = it.list_items(args);
+    it.in_block(Value::Nil, |it| {
+        loop {
+            for &f in &forms {
+                if it.is_cons(f) {
+                    it.eval(f)?;
+                }
+            }
+        }
+    })
+}
+
+/// C `doupdates`: apply the step forms of DO/DO*.
+fn do_updates(it: &mut Interp, list: Value, parallel: bool) -> LResult<()> {
+    let sp = it.stack.len();
+    let mut pending = Vec::new();
+    for bnd in it.list_items(list) {
+        if !it.is_cons(bnd) {
+            continue;
+        }
+        let sym = it.car(bnd);
+        if !it.is_symbol(sym) {
+            return error("bad argument type", sym);
+        }
+        let rest = it.cdr(bnd);
+        let step = if it.is_cons(rest) {
+            it.cdr(rest)
+        } else {
+            Value::Nil
+        };
+        if it.is_cons(step) {
+            let val = it.eval(it.car(step))?;
+            if parallel {
+                it.stack.push(val);
+                pending.push((sym, val));
+            } else {
+                it.set_var(sym, val)?;
+            }
+        }
+    }
+    for &(sym, val) in pending.iter().rev() {
+        it.set_var(sym, val)?;
+    }
+    it.stack.truncate(sp);
+    Ok(())
+}
+
+fn do_(it: &mut Interp, mut args: Value, parallel: bool) -> LResult {
+    let bindings = list_arg(it, &mut args)?;
+    let clause = list_arg(it, &mut args)?;
+    let test = it.car(clause);
+    it.in_block(Value::Nil, |it| {
+        it.scoped(|it| {
+            bind_frame(it, bindings, parallel)?;
+            while it.eval(test)?.is_nil() {
+                it.tagbody(args)?;
+                do_updates(it, bindings, parallel)?;
+            }
+            it.eval_body(it.cdr(clause))
+        })
+    })
+}
+
+pub fn do_par(it: &mut Interp, args: Value) -> LResult {
+    do_(it, args, true)
+}
+
+pub fn do_seq(it: &mut Interp, args: Value) -> LResult {
+    do_(it, args, false)
+}
+
+pub fn dolist(it: &mut Interp, mut args: Value) -> LResult {
+    let mut clause = list_arg(it, &mut args)?;
+    let sym = sym_arg(it, &mut clause)?;
+    it.scoped(|it| {
+        it.env = it.cons(Value::Nil, it.env);
+        it.in_block(Value::Nil, |it| {
+            let form = arg(it, &mut clause)?;
+            let list = it.eval(form)?;
+            if !it.is_list(list) {
+                return error("bad argument type", list);
+            }
+            it.stack.push(list);
+            it.bind(sym, Value::Nil);
+            for x in it.list_items(list) {
+                it.set_var(sym, x)?;
+                it.tagbody(args)?;
+            }
+            it.set_var(sym, Value::Nil)?;
+            opt_eval(it, &mut clause)
+        })
+    })
+}
+
+pub fn dotimes(it: &mut Interp, mut args: Value) -> LResult {
+    let mut clause = list_arg(it, &mut args)?;
+    let sym = sym_arg(it, &mut clause)?;
+    it.scoped(|it| {
+        it.env = it.cons(Value::Nil, it.env);
+        it.in_block(Value::Nil, |it| {
+            let form = arg(it, &mut clause)?;
+            let n = match it.eval(form)? {
+                Value::Fixnum(n) => n,
+                v => return error("bad argument type", v),
+            };
+            it.bind(sym, Value::Nil);
+            for i in 0..n {
+                it.set_var(sym, Value::Fixnum(i))?;
+                it.tagbody(args)?;
+            }
+            it.set_var(sym, Value::Fixnum(n))?;
+            opt_eval(it, &mut clause)
+        })
+    })
+}
+
+// --- CATCH / THROW / UNWIND-PROTECT ---
+
+pub fn catch(it: &mut Interp, mut args: Value) -> LResult {
+    let form = arg(it, &mut args)?;
+    let tag = it.eval(form)?;
+    let r = it.scoped(|it| {
+        it.stack.push(tag);
+        it.contexts.push(Ctx::Catch(tag));
+        it.eval_body(args)
+    });
+    match r {
+        Err(Unwind::Throw { tag: t, val }) if t == tag => Ok(val),
+        r => r,
+    }
+}
+
+pub fn throw(it: &mut Interp, mut args: Value) -> LResult {
+    let form = arg(it, &mut args)?;
+    let tag = it.eval(form)?;
+    let sp = it.stack.len();
+    it.stack.push(tag);
+    let val = opt_eval(it, &mut args);
+    it.stack.truncate(sp);
+    let val = val?;
+    last(it, args)?;
+    it.throw(tag, val)
+}
+
+pub fn unwind_protect(it: &mut Interp, mut args: Value) -> LResult {
+    let form = arg(it, &mut args)?;
+    let r = it.eval(form);
+    let sp = it.stack.len();
+    match &r {
+        Ok(v) => it.stack.push(*v),
+        Err(u) => it.stack.extend(unwind_values(u)),
+    }
+    let cleanup = it.eval_body(args);
+    it.stack.truncate(sp);
+    cleanup?;
+    r
+}

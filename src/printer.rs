@@ -1,5 +1,6 @@
 //! The printer (C: xlprin.c).
 
+use crate::builtins::{Kind, TABLE};
 use crate::interp::Interp;
 use crate::reader::{is_lower, is_upper};
 use crate::symbol::Found;
@@ -105,8 +106,29 @@ impl Interp {
                 out.extend_from_slice(&p.names[0]);
                 out.push(b'>');
             }
-            // The built-in read macros have no name in C either.
-            Obj::Subr(_) => out.extend_from_slice(format!("#<Subr: #{:x}>", address(v)).as_bytes()),
+            // C `putsubr`: the built-in read macros have no name.
+            Obj::Subr(id) => {
+                let b = &TABLE[*id as usize];
+                let tag = match b.kind {
+                    Kind::Subr(_) => "Subr",
+                    Kind::FSubr(_) => "FSubr",
+                };
+                let s = match b.name {
+                    Some(name) => format!("#<{tag}-{name}: #{:x}>", address(v)),
+                    None => format!("#<{tag}: #{:x}>", address(v)),
+                };
+                out.extend_from_slice(s.as_bytes());
+            }
+            // C `putclosure`: the name is printed raw.
+            Obj::Closure(c) => {
+                out.extend_from_slice(b"#<Closure");
+                if !c.name.is_nil() {
+                    out.push(b'-');
+                    out.extend_from_slice(self.symbol_name(c.name));
+                }
+                out.extend_from_slice(format!(": #{:x}>", address(v)).as_bytes());
+            }
+            Obj::Free => out.extend_from_slice(format!("#<Free: #{:x}>", address(v)).as_bytes()),
         }
     }
 

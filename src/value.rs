@@ -142,12 +142,24 @@ impl Params {
 /// Non-local exit, propagated with `?` (C `longjmp` through `CONTXT`s).
 #[derive(Debug)]
 pub enum Unwind {
-    Error { msg: String, arg: Option<Value> },
-    Throw { tag: Value, val: Value },
+    Error {
+        msg: String,
+        arg: Option<Value>,
+    },
+    Throw {
+        tag: Value,
+        val: Value,
+    },
     /// RETURN-FROM the BLOCK with this context id.
-    Return { id: i64, val: Value },
+    Return {
+        id: i64,
+        val: Value,
+    },
     /// GO to `tag` in the TAGBODY with this context id.
-    Go { id: i64, tag: Value },
+    Go {
+        id: i64,
+        tag: Value,
+    },
 }
 
 pub type LResult<T = Value> = Result<T, Unwind>;
