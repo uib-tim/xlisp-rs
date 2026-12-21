@@ -66,6 +66,9 @@ pub enum Obj {
     Ratio(num_rational::BigRational),
     /// Real and imaginary parts: both rational or both flonums.
     Complex(Value, Value),
+    /// C `STRUCT`: element 0 is the type symbol. Hash tables are
+    /// `[HASH-TABLE, test function, bucket alists...]`, as in C.
+    Struct(Vec<Value>),
 }
 
 pub struct Symbol {
@@ -88,6 +91,8 @@ pub struct Package {
     pub internal: HashMap<Vec<u8>, Value>,
     pub external: HashMap<Vec<u8>, Value>,
     pub uses: Vec<Value>,
+    pub used_by: Vec<Value>,
+    pub shadowing: Vec<Value>,
 }
 
 /// A LAMBDA or MACRO closure (C `CLOSURE` node, built by `xlclose`).

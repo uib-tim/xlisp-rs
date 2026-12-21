@@ -924,6 +924,15 @@ fn set_place(it: &mut Interp, place: Value, val: Value) -> LResult {
         } else {
             set_element(it, seq, i, index, val)?;
         }
+    } else if fun == it.s.gethash {
+        let key = eval_arg(it, &mut rest)?;
+        it.stack.push(key);
+        let table = eval_arg(it, &mut rest)?;
+        if more(it, rest) {
+            rest = it.cdr(rest); // the default is ignored
+        }
+        last(it, rest)?;
+        crate::builtins::hash::set_gethash(it, key, table, val)?;
     } else if fun == aref {
         let arr = eval_arg(it, &mut rest)?;
         it.stack.push(arr);

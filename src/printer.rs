@@ -102,11 +102,16 @@ impl Interp {
             Obj::Symbol(_) => self.put_pack_sym(v, esc, out),
             Obj::Str(s) if esc => put_qstring(s, out),
             Obj::Str(s) => out.extend_from_slice(s),
-            Obj::Package(p) => {
-                out.extend_from_slice(b"#<Package ");
-                out.extend_from_slice(&p.names[0]);
-                out.push(b'>');
-            }
+            Obj::Package(p) => match p.names.first() {
+                Some(name) => {
+                    out.extend_from_slice(b"#<Package ");
+                    out.extend_from_slice(name);
+                    out.push(b'>');
+                }
+                None => {
+                    out.extend_from_slice(format!("#<Package ???: #{:x}>", address(v)).as_bytes())
+                }
+            },
             // C `putsubr`: the built-in read macros have no name.
             Obj::Subr(id) => {
                 let b = &TABLE[*id as usize];
@@ -152,6 +157,15 @@ impl Interp {
                 out.push(b' ');
                 self.print_l(*i, esc, out, level, length);
                 out.push(b')');
+            }
+            // ponytail: other structures print as #S(...) with DEFSTRUCT (xlprstruct).
+            Obj::Struct(items) => {
+                let tag = if items[0] == self.s.hash_table {
+                    "Hash-table"
+                } else {
+                    "Struct"
+                };
+                out.extend_from_slice(format!("#<{tag}: #{:x}>", address(v)).as_bytes());
             }
             Obj::Free => out.extend_from_slice(format!("#<Free: #{:x}>", address(v)).as_bytes()),
         }
