@@ -2,9 +2,10 @@
 //!
 //! `Value` is a small `Copy` handle. Immediate data (fixnums, flonums,
 //! characters) live inside it; everything else is an index into `Heap`.
-//! ponytail: the heap never frees yet; mark & sweep GC comes with the evaluator (milestone 2).
+//! Freed slots become `Obj::Free` and are reused; see gc.rs for the rules.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub enum Value {
@@ -48,6 +49,8 @@ impl Value {
 }
 
 pub enum Obj {
+    /// A slot released by the GC.
+    Free,
     Cons(Value, Value),
     Symbol(Symbol),
     Str(Vec<u8>),
@@ -55,14 +58,20 @@ pub enum Obj {
     Package(Package),
     /// Built-in function, index into `builtins::TABLE`.
     Subr(u16),
+    Closure(Box<Closure>),
 }
 
-/// Function cell and property list are added with the evaluator (milestone 2).
 pub struct Symbol {
     pub name: Vec<u8>,
     pub value: Value,
+    pub function: Value,
+    pub plist: Value,
     /// Home package, or NIL when uninterned.
     pub package: Value,
+    /// C `F_SPECIAL`: bound dynamically (DEFVAR, DEFPARAMETER, system variables).
+    pub special: bool,
+    /// C `F_CONSTANT`: DEFCONSTANT, T, keywords.
+    pub constant: bool,
 }
 
 #[derive(Default)]
@@ -74,10 +83,71 @@ pub struct Package {
     pub uses: Vec<Value>,
 }
 
-/// Non-local exit. Errors only for now; THROW, RETURN-FROM, GO join in milestone 2.
+/// A LAMBDA or MACRO closure (C `CLOSURE` node, built by `xlclose`).
+pub struct Closure {
+    /// Function name (DEFUN, FLET) or NIL; names the implicit BLOCK.
+    pub name: Value,
+    pub is_macro: bool,
+    /// The formal argument list as written.
+    pub lambda: Value,
+    pub body: Value,
+    pub env: Value,
+    pub fenv: Value,
+    /// Shared so a call can hold it while evaluating default forms.
+    pub params: Rc<Params>,
+}
+
+/// Parsed lambda list.
+#[derive(Default)]
+pub struct Params {
+    pub required: Vec<Value>,
+    /// (variable, default form, supplied-p variable or NIL)
+    pub optional: Vec<(Value, Value, Value)>,
+    /// `&rest` variable or NIL.
+    pub rest: Value,
+    /// `&key` parameters; `None` when the lambda list has no `&key`.
+    pub keys: Option<Vec<KeyParam>>,
+    pub allow_other_keys: bool,
+    /// (variable, init form)
+    pub aux: Vec<(Value, Value)>,
+}
+
+pub struct KeyParam {
+    pub key: Value,
+    pub var: Value,
+    pub default: Value,
+    pub svar: Value,
+}
+
+impl Params {
+    /// Every Value held, for the GC.
+    pub fn values(&self) -> impl Iterator<Item = Value> + '_ {
+        let opt = self.optional.iter().flat_map(|&(a, b, c)| [a, b, c]);
+        let keys = self
+            .keys
+            .iter()
+            .flatten()
+            .flat_map(|k| [k.key, k.var, k.default, k.svar]);
+        let aux = self.aux.iter().flat_map(|&(a, b)| [a, b]);
+        self.required
+            .iter()
+            .copied()
+            .chain(opt)
+            .chain([self.rest])
+            .chain(keys)
+            .chain(aux)
+    }
+}
+
+/// Non-local exit, propagated with `?` (C `longjmp` through `CONTXT`s).
 #[derive(Debug)]
 pub enum Unwind {
     Error { msg: String, arg: Option<Value> },
+    Throw { tag: Value, val: Value },
+    /// RETURN-FROM the BLOCK with this context id.
+    Return { id: i64, val: Value },
+    /// GO to `tag` in the TAGBODY with this context id.
+    Go { id: i64, tag: Value },
 }
 
 pub type LResult<T = Value> = Result<T, Unwind>;
@@ -101,17 +171,34 @@ pub fn error<T>(msg: &str, arg: Value) -> LResult<T> {
 #[derive(Default)]
 pub struct Heap {
     objs: Vec<Obj>,
+    free: Vec<u32>,
+    /// Allocations since the last collection.
+    pub allocated: usize,
 }
 
 impl Heap {
     pub fn alloc(&mut self, obj: Obj) -> Value {
-        self.objs.push(obj);
-        Value::Obj(Ref((self.objs.len() - 1) as u32))
+        self.allocated += 1;
+        let i = match self.free.pop() {
+            Some(i) => {
+                self.objs[i as usize] = obj;
+                i
+            }
+            None => {
+                self.objs.push(obj);
+                (self.objs.len() - 1) as u32
+            }
+        };
+        Value::Obj(Ref(i))
     }
 
     pub fn get(&self, v: Value) -> Option<&Obj> {
         match v {
-            Value::Obj(Ref(i)) => Some(&self.objs[i as usize]),
+            Value::Obj(Ref(i)) => {
+                let obj = &self.objs[i as usize];
+                debug_assert!(!matches!(obj, Obj::Free), "use of freed object #{i:x}");
+                Some(obj)
+            }
             _ => None,
         }
     }
@@ -122,12 +209,36 @@ impl Heap {
             _ => None,
         }
     }
+
+    pub fn len(&self) -> usize {
+        self.objs.len()
+    }
+
+    /// Free every object whose mark is false; returns the number of live objects.
+    pub fn sweep(&mut self, marks: &[bool]) -> usize {
+        let mut live = 0;
+        for (i, obj) in self.objs.iter_mut().enumerate() {
+            if marks[i] {
+                live += 1;
+            } else if !matches!(obj, Obj::Free) {
+                *obj = Obj::Free;
+                self.free.push(i as u32);
+            }
+        }
+        self.allocated = 0;
+        live
+    }
+}
+
+/// Heap index of an object value.
+pub fn index(v: Value) -> Option<usize> {
+    match v {
+        Value::Obj(Ref(i)) => Some(i as usize),
+        _ => None,
+    }
 }
 
 /// Address shown in `#<...: #addr>` printouts.
 pub fn address(v: Value) -> u32 {
-    match v {
-        Value::Obj(Ref(i)) => i,
-        _ => 0,
-    }
+    index(v).unwrap_or(0) as u32
 }

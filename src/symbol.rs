@@ -82,6 +82,7 @@ impl Interp {
             s.package = pack;
             if keyword {
                 s.value = sym;
+                s.constant = true;
             }
         }
         let p = self.package_mut(pack).unwrap();
@@ -105,7 +106,11 @@ impl Interp {
         self.heap.alloc(Obj::Symbol(Symbol {
             name: name.to_vec(),
             value: Value::Unbound,
+            function: Value::Unbound,
+            plist: Value::Nil,
             package: Value::Nil,
+            special: false,
+            constant: false,
         }))
     }
 
