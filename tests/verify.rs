@@ -69,10 +69,10 @@ fn run_verify(name: &str) {
 }
 
 macro_rules! verify_tests {
-    ($($test:ident => $file:literal),* $(,)?) => {
+    ($($(#[$attr:meta])* $test:ident => $file:literal),* $(,)?) => {
         $(
             #[test]
-            #[ignore = "interpreter not implemented yet"]
+            $(#[$attr])*
             fn $test() {
                 run_verify($file);
             }
@@ -84,12 +84,16 @@ macro_rules! verify_tests {
 verify_tests! {
     verbind => "verbind.lsp",       // 4
     verseq => "verseq.lsp",         // 4
+    #[ignore = "needs DEFSTRUCT"]
     verstruc => "verstruc.lsp",     // 4
+    #[ignore = "needs TRACE"]
     verprin => "verprin.lsp",       // 4
+    #[ignore = "needs the rest of FORMAT"]
     formattest => "formattest.lsp", // 4 (smoke only: results are not self-checked)
     verround => "verround.lsp",     // 5
     verobj => "verobj.lsp",         // 6
     vercol => "vercol.lsp",         // 6
+    #[ignore = "needs file streams"]
     verfiles => "verfiles.lsp",     // 7
     looptest => "looptest.lsp",     // 7
 }

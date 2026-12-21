@@ -5,7 +5,7 @@ use crate::interp::Interp;
 use crate::io::Stream;
 use crate::reader::{is_lower, is_upper};
 use crate::symbol::Found;
-use crate::value::{Obj, Value, address};
+use crate::value::{LResult, Obj, Value, address};
 
 /// Readtable case modes (C `RUP`, `RDWN`, `RPRE`, `RINV`).
 #[derive(Clone, Copy, PartialEq)]
@@ -32,11 +32,35 @@ impl Interp {
         self.print_l(v, escape, out, &mut level, length);
     }
 
-    /// Print to a new byte vector (handy for the REPL and tests).
-    pub fn print_to_vec(&self, v: Value, escape: bool) -> Vec<u8> {
+    /// Print to a new byte vector. Objects with their own `:PRIN1` method
+    /// (C `putobj`) are sent the message with an unnamed stream, whose
+    /// contents are inserted where the object goes.
+    pub fn print_to_vec(&mut self, v: Value, escape: bool) -> LResult<Vec<u8>> {
         let mut out = Vec::new();
         self.print(v, escape, &mut out);
-        out
+        let pending = self.print_pending.take();
+        if pending.is_empty() {
+            return Ok(out);
+        }
+        let base = self.stack.len();
+        self.stack.push(v);
+        let mut shift = 0;
+        let mut r = Ok(());
+        for (pos, obj) in pending {
+            let s = self.make_ustream(b"");
+            self.stack.push(s);
+            let cls = self.class_of(obj);
+            if let Err(e) = self.send_msg(obj, cls, self.s.k_prin1, &[s]) {
+                r = Err(e);
+                break;
+            }
+            let bytes = self.ustream_take(s);
+            let n = bytes.len();
+            out.splice(pos + shift..pos + shift, bytes);
+            shift += n;
+        }
+        self.stack.truncate(base);
+        r.map(|_| out)
     }
 
     fn print_l(&self, v: Value, esc: bool, out: &mut Vec<u8>, level: &mut i64, length: i64) {
@@ -167,6 +191,8 @@ impl Interp {
                 };
                 out.extend_from_slice(format!("#<{tag}: #{:x}>", address(v)).as_bytes());
             }
+            Obj::Object(_) if self.default_prin1(v) => self.put_object(v, out),
+            Obj::Object(_) => self.print_pending.borrow_mut().push((out.len(), v)),
             Obj::Free => out.extend_from_slice(format!("#<Free: #{:x}>", address(v)).as_bytes()),
         }
     }

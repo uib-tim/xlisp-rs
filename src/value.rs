@@ -69,6 +69,8 @@ pub enum Obj {
     /// C `STRUCT`: element 0 is the type symbol. Hash tables are
     /// `[HASH-TABLE, test function, bucket alists...]`, as in C.
     Struct(Vec<Value>),
+    /// C `OBJECT`: element 0 is the class, then the instance variables (object.rs).
+    Object(Vec<Value>),
 }
 
 pub struct Symbol {

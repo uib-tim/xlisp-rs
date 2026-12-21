@@ -231,7 +231,7 @@ pub fn defconstant(it: &mut Interp, mut args: Value) -> LResult {
         if !it.eql(it.value(sym), v) {
             let err = it.std_stream("*ERROR-OUTPUT*");
             it.put(err, b"WARNING-- redefinition of constant ");
-            it.print_to(err, sym, true);
+            it.print_to(err, sym, true)?;
             it.put(err, b"\n");
         }
     }

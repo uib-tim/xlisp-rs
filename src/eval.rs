@@ -10,6 +10,7 @@ use std::rc::Rc;
 
 use crate::builtins::{Kind, TABLE};
 use crate::interp::{Ctx, Interp};
+use crate::object::Slot;
 use crate::value::{Closure, KeyParam, LResult, Obj, Params, Unwind, Value, error, fail};
 
 /// Maximum EVAL nesting (C `EDEPTH`), reported as "evaluation stack overflow".
@@ -343,7 +344,7 @@ impl Interp {
     }
 
     /// C `xlabind`: bind actual arguments (rooted by the caller) to the parameters.
-    fn bind_args(&mut self, p: &Params, args: &[Value]) -> LResult<()> {
+    pub(crate) fn bind_args(&mut self, p: &Params, args: &[Value]) -> LResult<()> {
         let mut i = 0;
         for &var in &p.required {
             if i >= args.len() {
@@ -460,10 +461,34 @@ impl Interp {
         None
     }
 
+    /// C `xlxgetvalue` search: a lexical binding cell, or an instance or class
+    /// variable when a method's `(object . class)` frame comes first.
+    pub fn lookup_var(&self, sym: Value) -> Option<Slot> {
+        let mut env = self.env;
+        while self.is_cons(env) {
+            let mut frame = self.car(env);
+            if self.is_cons(frame) && self.is_object(self.car(frame)) {
+                if let Some(slot) = self.object_slot(frame, sym) {
+                    return Some(slot);
+                }
+            } else {
+                while self.is_cons(frame) {
+                    let b = self.car(frame);
+                    if self.is_cons(b) && self.car(b) == sym {
+                        return Some(Slot::Cell(b));
+                    }
+                    frame = self.cdr(frame);
+                }
+            }
+            env = self.cdr(env);
+        }
+        None
+    }
+
     /// C `xlgetvalue`.
     pub fn get_var(&self, sym: Value) -> LResult {
-        let v = match self.lookup(sym, self.env) {
-            Some(b) => self.cdr(b),
+        let v = match self.lookup_var(sym) {
+            Some(slot) => self.get_slot(slot),
             None => self.value(sym),
         };
         if matches!(v, Value::Unbound) {
@@ -477,8 +502,8 @@ impl Interp {
         if self.is_constant(sym) {
             return error("can't assign/bind to constant", sym);
         }
-        match self.lookup(sym, self.env) {
-            Some(b) => self.set_cdr(b, val),
+        match self.lookup_var(sym) {
+            Some(slot) => self.set_slot(slot, val),
             None => self.set_value(sym, val),
         }
         Ok(())
@@ -1083,6 +1108,21 @@ mod tests {
                  (unuse-package \"P\") (delete-package \"P\") (find-package \"P\")"
             ),
             "NIL 1 T 0 T 0 HASH-TABLE 53 \"P\" T P:S T T :INHERITED T T NIL"
+        );
+    }
+
+    #[test]
+    fn objects() {
+        assert_eq!(
+            run("(progn (setq c1 (send class :new '(a) '(k))) nil) \
+                 (progn (setq c2 (send class :new '(b) nil c1)) nil) \
+                 (progn (send c1 :answer :isnew '(x) '((setq a x k 7) self)) nil) \
+                 (progn (send c1 :answer :get '() '((list a k))) nil) \
+                 (progn (send c2 :answer :get '() '((cons b (send-super :get)))) nil) \
+                 (progn (send c2 :answer :prin1 '(&optional s) '((princ \"<c2>\" s))) nil) \
+                 (progn (setq o (send c2 :new 1)) nil) (send o :get) (objectp o) (type-of o) \
+                 (format nil \"[~a]\" (list o)) (send (send c1 :new 2) :get)"),
+            "NIL NIL NIL NIL NIL NIL NIL (NIL 1 7) T OBJECT \"[(<c2>)]\" (2 7)"
         );
     }
 

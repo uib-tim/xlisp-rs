@@ -29,6 +29,10 @@ pub struct Syms {
     pub read_base: Value,
     pub print_base: Value,
     pub hash_table: Value,
+    pub self_: Value,
+    pub k_new: Value,
+    pub k_isnew: Value,
+    pub k_prin1: Value,
     pub gethash: Value,
     pub features: Value,
     pub breakenable: Value,
@@ -91,6 +95,9 @@ pub struct Interp {
     pub xlisp_pack: Value,
     pub keyword_pack: Value,
     pub user_pack: Value,
+    /// The CLASS and OBJECT classes (object.rs).
+    pub cls_class: Value,
+    pub cls_object: Value,
     pub s: Syms,
     /// GC root stack: values that Rust code holds across evaluation (see gc.rs).
     pub stack: Vec<Value>,
@@ -118,6 +125,9 @@ pub struct Interp {
     /// value, the one returned. Reset by every atom and every subr that is
     /// not marked `mv` in the builtin table.
     pub results: Option<Vec<Value>>,
+    /// Objects met by the (pure) printer whose `:PRIN1` method is Lisp code:
+    /// (offset in the output, object). `print_to_vec` runs them.
+    pub print_pending: std::cell::RefCell<Vec<(usize, Value)>>,
 }
 
 impl Interp {
@@ -128,6 +138,8 @@ impl Interp {
             xlisp_pack: Value::Nil,
             keyword_pack: Value::Nil,
             user_pack: Value::Nil,
+            cls_class: Value::Nil,
+            cls_object: Value::Nil,
             s: Syms::default(),
             stack: Vec::new(),
             env: Value::Nil,
@@ -137,6 +149,7 @@ impl Interp {
             next_id: 0,
             depth: 0,
             results: None,
+            print_pending: Default::default(),
             gc_threshold: crate::gc::MIN_THRESHOLD,
             gc_stress: std::env::var_os("XLISP_GC_STRESS").is_some(),
             stdin: Input::new(io::stdin().lock()),
@@ -148,6 +161,7 @@ impl Interp {
         it.init_readtable();
         it.init_streams();
         it.init_builtins();
+        it.init_objects();
         it
     }
 
@@ -177,6 +191,10 @@ impl Interp {
             read_base: self.enter("*READ-BASE*"),
             print_base: self.enter("*PRINT-BASE*"),
             hash_table: self.enter("HASH-TABLE"),
+            self_: self.enter("SELF"),
+            k_new: self.enter(":NEW"),
+            k_isnew: self.enter(":ISNEW"),
+            k_prin1: self.enter(":PRIN1"),
             gethash: self.enter("GETHASH"),
             features: self.enter("*FEATURES*"),
             breakenable: self.enter("*BREAKENABLE*"),

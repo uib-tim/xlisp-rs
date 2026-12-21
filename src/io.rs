@@ -300,9 +300,10 @@ impl Interp {
     }
 
     /// C `xlprint` to a stream.
-    pub fn print_to(&mut self, s: Value, v: Value, escape: bool) {
-        let out = self.print_to_vec(v, escape);
+    pub fn print_to(&mut self, s: Value, v: Value, escape: bool) -> LResult<()> {
+        let out = self.print_to_vec(v, escape)?;
         self.put(s, &out);
+        Ok(())
     }
 
     /// C `newustream` with initial contents.
@@ -332,7 +333,10 @@ impl Interp {
         let mut out = format!("error: {msg}").into_bytes();
         if let Some(arg) = arg {
             out.extend_from_slice(b" - ");
-            self.print(arg, true, &mut out);
+            match self.print_to_vec(arg, true) {
+                Ok(b) => out.extend_from_slice(&b),
+                Err(_) => out.extend_from_slice(b"#<unprintable>"),
+            }
         }
         out.push(b'\n');
         self.put(s, &out);
@@ -365,7 +369,7 @@ impl Interp {
                 let v = it.eval(expr)?;
                 if print {
                     let out = it.std_stream("*STANDARD-OUTPUT*");
-                    it.print_to(out, v, true);
+                    it.print_to(out, v, true)?;
                     it.put(out, b"\n");
                 }
             }
@@ -413,7 +417,7 @@ fn stream_arg(it: &mut Interp, v: Option<Value>, output: bool) -> LResult {
     }
 }
 
-fn out_arg(it: &mut Interp, a: &mut Args) -> LResult {
+pub fn out_arg(it: &mut Interp, a: &mut Args) -> LResult {
     let s = a.opt();
     a.done()?;
     stream_arg(it, s, true)
@@ -449,7 +453,7 @@ fn print_it(it: &mut Interp, args: &[Value], escape: bool, newline: bool) -> LRe
     let mut a = Args::new(args);
     let v = a.next()?;
     let s = out_arg(it, &mut a)?;
-    it.print_to(s, v, escape);
+    it.print_to(s, v, escape)?;
     if newline {
         it.put(s, b"\n");
     }
@@ -482,12 +486,12 @@ pub fn fresh_line(it: &mut Interp, args: &[Value]) -> LResult {
 
 pub fn flatsize(it: &mut Interp, args: &[Value]) -> LResult {
     let v = one(args)?;
-    Ok(Value::Fixnum(it.print_to_vec(v, true).len() as i64))
+    Ok(Value::Fixnum(it.print_to_vec(v, true)?.len() as i64))
 }
 
 pub fn flatc(it: &mut Interp, args: &[Value]) -> LResult {
     let v = one(args)?;
-    Ok(Value::Fixnum(it.print_to_vec(v, false).len() as i64))
+    Ok(Value::Fixnum(it.print_to_vec(v, false)?.len() as i64))
 }
 
 pub fn read_char(it: &mut Interp, args: &[Value]) -> LResult {
