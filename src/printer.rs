@@ -1,0 +1,334 @@
+//! The printer (C: xlprin.c).
+
+use crate::interp::Interp;
+use crate::reader::{is_lower, is_upper};
+use crate::symbol::Found;
+use crate::value::{Obj, Value, address};
+
+/// Readtable case modes (C `RUP`, `RDWN`, `RPRE`, `RINV`).
+#[derive(Clone, Copy, PartialEq)]
+enum Case {
+    Up,
+    Down,
+    Preserve,
+    Invert,
+}
+
+/// `*PRINT-LEVEL*` / `*PRINT-LENGTH*`: a fixnum in 0..=32767, otherwise "unlimited".
+fn clamp(v: Value) -> i64 {
+    match v {
+        Value::Fixnum(n @ 0..=32767) => n,
+        _ => 32767,
+    }
+}
+
+impl Interp {
+    /// C `xlprint`: `escape` true is PRIN1 style, false is PRINC style.
+    pub fn print(&self, v: Value, escape: bool, out: &mut Vec<u8>) {
+        let mut level = clamp(self.value(self.s.print_level));
+        let length = clamp(self.value(self.s.print_length));
+        self.print_l(v, escape, out, &mut level, length);
+    }
+
+    /// Print to a new byte vector (handy for the REPL and tests).
+    pub fn print_to_vec(&self, v: Value, escape: bool) -> Vec<u8> {
+        let mut out = Vec::new();
+        self.print(v, escape, &mut out);
+        out
+    }
+
+    fn print_l(&self, v: Value, esc: bool, out: &mut Vec<u8>, level: &mut i64, length: i64) {
+        let obj = match v {
+            Value::Nil => return self.put_pack_sym(v, esc, out),
+            Value::Unbound => return out.extend_from_slice(b"#<Unbound>"),
+            Value::Fixnum(n) => return out.extend_from_slice(n.to_string().as_bytes()),
+            Value::Flonum(f) => return out.extend_from_slice(fmt_flonum(f).as_bytes()),
+            Value::Char(c) => return put_char(c, esc, out),
+            Value::Obj(_) => self.heap.get(v).unwrap(),
+        };
+        match obj {
+            Obj::Cons(..) => {
+                if *level == 0 {
+                    return out.push(b'#');
+                }
+                *level -= 1;
+                out.push(b'(');
+                let (mut node, mut left) = (v, length);
+                loop {
+                    if left == 0 {
+                        out.extend_from_slice(b"... ");
+                        break;
+                    }
+                    left -= 1;
+                    self.print_l(self.car(node), esc, out, level, length);
+                    let next = self.cdr(node);
+                    if next.is_nil() {
+                        break;
+                    }
+                    if !self.is_cons(next) {
+                        out.extend_from_slice(b" . ");
+                        self.print_l(next, esc, out, level, length);
+                        break;
+                    }
+                    out.push(b' ');
+                    node = next;
+                }
+                out.push(b')');
+                *level += 1;
+            }
+            Obj::Vector(items) => {
+                if *level == 0 {
+                    return out.push(b'#');
+                }
+                *level -= 1;
+                out.extend_from_slice(b"#(");
+                let mut left = length;
+                for (i, &item) in items.iter().enumerate() {
+                    if left == 0 {
+                        out.extend_from_slice(b"... ");
+                        break;
+                    }
+                    left -= 1;
+                    self.print_l(item, esc, out, level, length);
+                    if i + 1 < items.len() {
+                        out.push(b' ');
+                    }
+                }
+                out.push(b')');
+                *level += 1;
+            }
+            Obj::Symbol(_) => self.put_pack_sym(v, esc, out),
+            Obj::Str(s) if esc => put_qstring(s, out),
+            Obj::Str(s) => out.extend_from_slice(s),
+            Obj::Package(p) => {
+                out.extend_from_slice(b"#<Package ");
+                out.extend_from_slice(&p.names[0]);
+                out.push(b'>');
+            }
+            // The built-in read macros have no name in C either.
+            Obj::Subr(_) => out.extend_from_slice(format!("#<Subr: #{:x}>", address(v)).as_bytes()),
+        }
+    }
+
+    fn readtable_case(&self, v: Value) -> Case {
+        let s = &self.s;
+        if v.eq(s.k_invert) {
+            Case::Invert
+        } else if v.eq(s.k_downcase) {
+            Case::Down
+        } else if v.eq(s.k_preserve) {
+            Case::Preserve
+        } else {
+            Case::Up
+        }
+    }
+
+    /// C `putpacksym`: add a package prefix when the symbol isn't accessible.
+    fn put_pack_sym(&self, sym: Value, esc: bool, out: &mut Vec<u8>) {
+        let name = self.symbol_name(sym);
+        let mut rcase = self.readtable_case(self.value(self.s.readtable_case));
+        let Some(pack) = self.current_package() else {
+            return self.put_symbol(name, esc, rcase, out);
+        };
+        if self.is_keyword(sym) {
+            out.push(b':');
+            return self.put_symbol(name, esc, rcase, out);
+        }
+        let home = self.symbol_package(sym);
+        if !home.is_nil()
+            && self
+                .find_symbol(name, pack)
+                .symbol()
+                .is_some_and(|s| s.eq(sym))
+        {
+            return self.put_symbol(name, esc, rcase, out);
+        }
+        if self.package(home).is_some() {
+            let pname = self.package_name(home);
+            if rcase == Case::Invert {
+                let both = pname.iter().chain(name);
+                let mixed =
+                    both.clone().any(|&c| is_upper(c)) && both.into_iter().any(|&c| is_lower(c));
+                if mixed {
+                    rcase = Case::Preserve;
+                }
+            }
+            self.put_symbol(pname, esc, rcase, out);
+            match self.find_symbol(name, home) {
+                Found::External(_) => out.push(b':'),
+                _ => out.extend_from_slice(b"::"),
+            }
+        } else if esc {
+            out.extend_from_slice(b"#:");
+        }
+        self.put_symbol(name, esc, rcase, out);
+    }
+
+    /// C `putsymbol`: escapes and `*PRINT-CASE*` handling.
+    fn put_symbol(&self, name: &[u8], esc: bool, mut rcase: Case, out: &mut Vec<u8>) {
+        if esc {
+            let needs_bars = name.iter().any(|&c| {
+                (rcase == Case::Up && is_lower(c))
+                    || (rcase == Case::Down && is_upper(c))
+                    || !self.is_constituent(c)
+            });
+            if needs_bars {
+                out.push(b'|');
+                for &c in name {
+                    if c == b'\\' || c == b'|' {
+                        out.push(b'\\');
+                    }
+                    out.push(c);
+                }
+                return out.push(b'|');
+            }
+            if name.first() == Some(&b'#') || self.looks_like_number(name) {
+                out.push(b'\\');
+            }
+        }
+        let pcase = self.value(self.s.print_case);
+        let downcase = pcase.eq(self.s.k_downcase);
+        let capitalize = matches!(rcase, Case::Up | Case::Down) && pcase.eq(self.s.k_capitalize);
+        if rcase == Case::Invert
+            && name.iter().any(|&c| is_upper(c))
+            && name.iter().any(|&c| is_lower(c))
+        {
+            rcase = Case::Preserve;
+        }
+        let low = rcase == Case::Invert || (rcase == Case::Up && (downcase || capitalize));
+        let up = rcase == Case::Invert || (rcase == Case::Down && !downcase);
+        let mut word_start = true;
+        for &c in name {
+            if esc && matches!(c, b'\\' | b'|' | b':') {
+                out.push(b'\\');
+            }
+            out.push(if capitalize {
+                let r = if word_start {
+                    if is_lower(c) && up {
+                        c.to_ascii_uppercase()
+                    } else {
+                        c
+                    }
+                } else if is_upper(c) && low {
+                    c.to_ascii_lowercase()
+                } else {
+                    c
+                };
+                word_start = !is_lower(c) && !is_upper(c);
+                r
+            } else if is_upper(c) && low {
+                c.to_ascii_lowercase()
+            } else if is_lower(c) && up {
+                c.to_ascii_uppercase()
+            } else {
+                c
+            });
+        }
+    }
+}
+
+/// C `putqstring`.
+fn put_qstring(s: &[u8], out: &mut Vec<u8>) {
+    out.push(b'"');
+    for &c in s {
+        if (c < 0o40 && c != b'\n') || c == b'\\' || c == b'"' || (c & 0o177) == 0o177 {
+            out.push(b'\\');
+            match c {
+                b'\t' => out.push(b't'),
+                0x0c => out.push(b'f'),
+                b'\r' => out.push(b'r'),
+                b'\\' | b'"' => out.push(c),
+                _ => out.extend_from_slice(format!("{c:03o}").as_bytes()),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out.push(b'"');
+}
+
+/// C `putchcode`.
+fn put_char(c: u8, esc: bool, out: &mut Vec<u8>) {
+    if !esc {
+        return out.push(c);
+    }
+    out.extend_from_slice(b"#\\");
+    match c {
+        b'\n' => out.extend_from_slice(b"Newline"),
+        b' ' => out.extend_from_slice(b"Space"),
+        127 => out.extend_from_slice(b"Rubout"),
+        // C also prints the raw byte after this (missing `break`); fixed here.
+        255 => out.extend_from_slice(b"M-Rubout"),
+        0..32 => {
+            out.extend_from_slice(b"C-");
+            out.push(c + b'@');
+        }
+        _ => out.push(c),
+    }
+}
+
+/// C `putflonum`: `%g`, plus ".0" when the result would read back as an integer.
+pub fn fmt_flonum(f: f64) -> String {
+    if f.is_infinite() {
+        return if f < 0.0 { "-INF" } else { "+INF" }.into();
+    }
+    if f.is_nan() {
+        return "NaN".into();
+    }
+    let mut s = fmt_g(f);
+    if !s.contains(['.', 'e', 'E']) {
+        s.push_str(".0");
+    }
+    s
+}
+
+/// C `printf("%g")`: 6 significant digits, trailing zeros removed.
+fn fmt_g(f: f64) -> String {
+    const P: i32 = 6;
+    if f == 0.0 {
+        return if f.is_sign_negative() { "-0" } else { "0" }.into();
+    }
+    let sci = format!("{:.*e}", (P - 1) as usize, f);
+    let (mant, exp) = sci.split_once('e').unwrap();
+    let x: i32 = exp.parse().unwrap();
+    if !(-4..P).contains(&x) {
+        let sign = if x < 0 { '-' } else { '+' };
+        format!("{}e{sign}{:02}", strip_zeros(mant), x.abs())
+    } else {
+        strip_zeros(&format!("{:.*}", (P - 1 - x) as usize, f)).to_string()
+    }
+}
+
+fn strip_zeros(s: &str) -> &str {
+    if s.contains('.') {
+        s.trim_end_matches('0').trim_end_matches('.')
+    } else {
+        s
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flonums_like_c() {
+        for (f, s) in [
+            (1.0, "1.0"),
+            (1.5, "1.5"),
+            (100.0, "100.0"),
+            (0.1, "0.1"),
+            (123456.0, "123456.0"),
+            (1234567.0, "1.23457e+06"),
+            (1e10, "1e+10"),
+            (0.0001, "0.0001"),
+            (0.00001, "1e-05"),
+            (-2.5, "-2.5"),
+            (1.0 / 3.0, "0.333333"),
+            (0.0, "0.0"),
+            (f64::INFINITY, "+INF"),
+        ] {
+            assert_eq!(fmt_flonum(f), s, "{f}");
+        }
+    }
+}
