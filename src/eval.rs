@@ -519,6 +519,7 @@ impl Interp {
     pub fn eql(&self, a: Value, b: Value) -> bool {
         match (a, b) {
             (Value::Flonum(x), Value::Flonum(y)) => x == y,
+            (Value::Obj(_), Value::Obj(_)) => a == b || self.num_eql(a, b),
             _ => a == b,
         }
     }
@@ -998,6 +999,19 @@ mod tests {
                  (let ((o (make-string-output-stream))) (prin1 \"q\" o) (princ 5 o) (get-output-stream-string o))"
             ),
             "T (A B) 12 #\\x \"y\" Z EOF \"\\\"q\\\"5\""
+        );
+    }
+
+    #[test]
+    fn number_tower() {
+        assert_eq!(
+            run(
+                "(* 99999999999 99999999999) (- (expt 2 64) (expt 2 64)) (/ 6 -4) #b101/11 #C(1 2) \
+                 (* #C(0 1) #C(0 1)) (sqrt -4) (abs #C(3 4)) (floor -5 2) (round 7/2) (gcd 12 18) \
+                 (eql (expt 2 70) (expt 2 70)) (let ((l (list 1/2 #C(1.5 2)))) (gc) l) \
+                 (let ((*print-base* 16)) (format nil \"~a ~x\" 255 (expt 2 70)))"
+            ),
+            "9999999999800000000001 0 -3/2 5/3 #C(1 2) -1 #C(0.0 2.0) 5.0 -3 4 6 T (1/2 #C(1.5 2.0)) \"FF 400000000000000000\""
         );
     }
 

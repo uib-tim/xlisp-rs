@@ -486,13 +486,11 @@ pub fn symbolp(it: &mut Interp, args: &[Value]) -> LResult {
 }
 
 pub fn numberp(it: &mut Interp, args: &[Value]) -> LResult {
-    pred(it, args, |_, v| {
-        matches!(v, Value::Fixnum(_) | Value::Flonum(_))
-    })
+    pred(it, args, |it, v| it.is_number(v))
 }
 
 pub fn integerp(it: &mut Interp, args: &[Value]) -> LResult {
-    pred(it, args, |_, v| matches!(v, Value::Fixnum(_)))
+    pred(it, args, |it, v| it.num(v).is_some_and(|n| n.is_integer()))
 }
 
 pub fn floatp(it: &mut Interp, args: &[Value]) -> LResult {

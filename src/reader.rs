@@ -5,7 +5,10 @@
 //! `(:TMACRO . fn)` / `(:NMACRO . fn)`. The built-in read macros are subrs
 //! that the reader dispatches natively.
 
+use num_bigint::BigInt;
+
 use crate::interp::Interp;
+use crate::number::{Num, cpx, div2, int};
 use crate::symbol::Found;
 use crate::value::{LResult, Obj, Value, error, fail};
 
@@ -287,7 +290,14 @@ impl Interp {
                 }
             }
             b's' | b'S' => return fail("#S not supported yet"),
-            b'c' | b'C' => return fail("#C not supported yet"),
+            b'c' | b'C' => {
+                let list = self.read_required(inp)?;
+                if self.suppressed() {
+                    Value::Nil
+                } else {
+                    self.read_complex(list)?
+                }
+            }
             b'0'..=b'9' => {
                 let mut radix = u32::from(ch - b'0');
                 let mut next = self.getc(inp);
@@ -714,7 +724,7 @@ impl Interp {
     }
 
     /// C `isanumber` with conversion.
-    fn parse_number(&self, s: &[u8]) -> LResult<Option<Value>> {
+    fn parse_number(&mut self, s: &[u8]) -> LResult<Option<Value>> {
         let scan = self.scan_number(s);
         let s = s.strip_prefix(b"+").unwrap_or(s);
         let s = s.strip_suffix(b".").unwrap_or(s);
@@ -722,15 +732,25 @@ impl Interp {
         Ok(Some(match scan {
             NumScan::No => return Ok(None),
             NumScan::Float => Value::Flonum(text.parse().unwrap_or(0.0)),
-            NumScan::Int(radix) => int_value(text, radix)?,
-            // ponytail: ratios arrive with bignums, milestone 5.
-            NumScan::Ratio => return fail("ratios not supported yet"),
+            NumScan::Int(radix) => self.mk(int_value(text, radix)),
+            NumScan::Ratio => {
+                let (n, d) = text.split_once('/').unwrap();
+                let radix = self.read_base();
+                let d = int_value(d, radix);
+                if d.zerop() {
+                    let s = self.make_string(text.as_bytes());
+                    return error("invalid rational number", s);
+                }
+                let r = div2(&int_value(n, radix), &d)?;
+                self.mk(r)
+            }
         }))
     }
 
     /// C `pnumber`: number after `#b`, `#o`, `#x`, `#nR`.
     fn pnumber(&mut self, inp: Value, radix: u32) -> LResult {
         let mut buf = String::new();
+        let mut numer = None;
         let (mut digits, mut sign) = (0, false);
         let mut ch;
         loop {
@@ -744,8 +764,13 @@ impl Interp {
                 if c == b'-' {
                     buf.push('-');
                 }
-            } else if c == b'/' {
-                return fail("ratios not supported yet");
+            } else if c == b'/' && numer.is_none() {
+                if digits == 0 {
+                    return fail("unrecognized number");
+                }
+                numer = Some(int_value(&buf, radix));
+                buf.clear();
+                (digits, sign) = (0, false);
             } else if digit_ok(c, radix) {
                 buf.push(c as char);
                 digits += 1;
@@ -759,19 +784,35 @@ impl Interp {
         if digits == 0 {
             return fail("unrecognized number");
         }
-        int_value(&buf, radix)
+        let n = int_value(&buf, radix);
+        let n = match numer {
+            Some(_) if n.zerop() => return fail("invalid ratio"),
+            Some(numer) => div2(&numer, &n)?,
+            None => n,
+        };
+        Ok(self.mk(n))
+    }
+
+    /// `#C(real imag)` (C `newcomplex`).
+    fn read_complex(&mut self, list: Value) -> LResult {
+        let rest = self.cdr(list);
+        let proper = self.is_cons(list) && self.is_cons(rest) && self.cdr(rest).is_nil();
+        let real = |n: Option<Num>| n.filter(|n| !matches!(n, Num::Cpx(_)));
+        let r = real(self.num(self.car(list)));
+        let i = real(self.num(self.car(rest)));
+        match (r, i) {
+            (Some(r), Some(i)) if proper => Ok(self.mk(cpx(r, i))),
+            _ => error("bad complex number specification", list),
+        }
     }
 }
 
 /// Integer conversion. Like C's `atol`, it stops at the first non-digit ("1e" reads as 1).
-fn int_value(text: &str, radix: u32) -> LResult {
+fn int_value(text: &str, radix: u32) -> Num {
     let start = usize::from(text.starts_with('-'));
     let end = text[start..]
         .find(|c: char| !c.is_digit(radix))
         .map_or(text.len(), |i| start + i);
-    match i64::from_str_radix(&text[..end], radix) {
-        Ok(n) => Ok(Value::Fixnum(n)),
-        // ponytail: integers beyond i64 need bignums, milestone 5.
-        Err(_) => fail("bignums not supported yet"),
-    }
+    let b = BigInt::parse_bytes(&text.as_bytes()[..end], radix).unwrap_or_default();
+    int(b)
 }

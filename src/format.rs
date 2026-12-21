@@ -4,8 +4,11 @@
 //! ~newline ~{ ~} ~^ are done; ~( ~[ ~? ~R come with formattest (milestone 4).
 
 use crate::builtins::{Args, bad, string_arg, too_few};
+use num_traits::Signed;
+
 use crate::interp::Interp;
 use crate::io::Stream;
+use crate::number::Num;
 use crate::printer::fmt_g;
 use crate::value::{LResult, Obj, Value, error};
 
@@ -460,19 +463,28 @@ fn pad_left(out: &mut Out, text: &[u8], mincol: i64, fill: u8) {
 
 /// C `num_print` for ~D ~B ~O ~X: mincol, padchar, commachar, comma-interval.
 fn num_print(it: &mut Interp, out: &mut Out, v: Value, d: &mut Directive) {
-    let Value::Fixnum(n) = v else {
-        // Not an integer: printed like ~A with mincol only.
-        let pp = [d.pp[0], NONE, NONE, NONE, NONE, NONE, NONE];
-        return opt_print(it, out, v, false, &pp, false, false);
+    let n = match it.num(v) {
+        Some(Num::Fix(n)) => n.into(),
+        Some(Num::Big(b)) => b,
+        _ => {
+            // Not an integer: printed like ~A with mincol only.
+            let pp = [d.pp[0], NONE, NONE, NONE, NONE, NONE, NONE];
+            return opt_print(it, out, v, false, &pp, false, false);
+        }
     };
     let fill = if d.pp[1] < 0 { b' ' } else { d.pp[1] as u8 };
-    let digits = match d.ch {
-        b'D' => n.unsigned_abs().to_string(),
-        b'B' => format!("{:b}", n.unsigned_abs()),
-        b'O' => format!("{:o}", n.unsigned_abs()),
-        _ => format!("{:x}", n.unsigned_abs()),
+    let radix = match d.ch {
+        b'D' => 10,
+        b'B' => 2,
+        b'O' => 8,
+        _ => 16,
     };
-    let sign = if n < 0 {
+    let mut digits = n.magnitude().to_str_radix(radix);
+    if !matches!(v, Value::Fixnum(_)) {
+        // C prints bignum digits with cvtbignumstr, in upper case.
+        digits.make_ascii_uppercase();
+    }
+    let sign = if n.is_negative() {
         "-"
     } else if d.atsign {
         "+"
@@ -492,13 +504,12 @@ fn num_print(it: &mut Interp, out: &mut Out, v: Value, d: &mut Directive) {
 
 /// C `num_print` for ~E ~F ~G: mincol, digits after the point, padchar.
 fn float_print(it: &mut Interp, out: &mut Out, v: Value, d: &mut Directive) {
-    let x = match v {
-        Value::Fixnum(n) => n as f64,
-        Value::Flonum(f) => f,
-        _ => {
+    let x = match it.num(v) {
+        Some(Num::Cpx(_)) | None => {
             let pp = [d.pp[0], NONE, NONE, NONE, NONE, NONE, NONE];
             return opt_print(it, out, v, false, &pp, false, false);
         }
+        Some(n) => n.to_f(),
     };
     let fill = if d.pp[2] < 0 { b' ' } else { d.pp[2] as u8 };
     let prec = (d.pp[1] >= 0).then_some(d.pp[1] as usize);

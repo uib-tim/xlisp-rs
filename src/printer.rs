@@ -43,7 +43,7 @@ impl Interp {
         let obj = match v {
             Value::Nil => return self.put_pack_sym(v, esc, out),
             Value::Unbound => return out.extend_from_slice(b"#<Unbound>"),
-            Value::Fixnum(n) => return out.extend_from_slice(n.to_string().as_bytes()),
+            Value::Fixnum(n) => return self.put_int(&n.into(), out),
             Value::Flonum(f) => return out.extend_from_slice(fmt_flonum(f).as_bytes()),
             Value::Char(c) => return put_char(c, esc, out),
             Value::Obj(_) => self.heap.get(v).unwrap(),
@@ -139,6 +139,19 @@ impl Interp {
                     Stream::Unnamed(_) => "Unnamed-Stream",
                 };
                 out.extend_from_slice(format!("#<{tag}: #{:x}>", address(v)).as_bytes());
+            }
+            Obj::Bignum(b) => self.put_int(b, out),
+            Obj::Ratio(r) => {
+                self.put_int(r.numer(), out);
+                out.push(b'/');
+                self.put_int(r.denom(), out);
+            }
+            Obj::Complex(r, i) => {
+                out.extend_from_slice(b"#C(");
+                self.print_l(*r, esc, out, level, length);
+                out.push(b' ');
+                self.print_l(*i, esc, out, level, length);
+                out.push(b')');
             }
             Obj::Free => out.extend_from_slice(format!("#<Free: #{:x}>", address(v)).as_bytes()),
         }
@@ -298,6 +311,18 @@ fn put_char(c: u8, esc: bool, out: &mut Vec<u8>) {
             out.push(c + b'@');
         }
         _ => out.push(c),
+    }
+}
+
+impl Interp {
+    /// C `putfixnum`/`putbignum`: in `*PRINT-BASE*` (2..36, else 10), with
+    /// upper case digits.
+    fn put_int(&self, n: &num_bigint::BigInt, out: &mut Vec<u8>) {
+        let radix = match self.value(self.s.print_base) {
+            Value::Fixnum(r @ 2..=36) => r as u32,
+            _ => 10,
+        };
+        out.extend_from_slice(n.to_str_radix(radix).to_ascii_uppercase().as_bytes());
     }
 }
 

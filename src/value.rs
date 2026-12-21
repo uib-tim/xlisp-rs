@@ -60,6 +60,12 @@ pub enum Obj {
     Subr(u16),
     Closure(Box<Closure>),
     Stream(crate::io::Stream),
+    /// Always outside the fixnum range (see number.rs).
+    Bignum(num_bigint::BigInt),
+    /// Reduced, denominator > 1.
+    Ratio(num_rational::BigRational),
+    /// Real and imaginary parts: both rational or both flonums.
+    Complex(Value, Value),
 }
 
 pub struct Symbol {
