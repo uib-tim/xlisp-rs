@@ -5,6 +5,7 @@
 //! caller); an `FSubr` (special form) gets the unevaluated argument list.
 
 mod list;
+mod seq;
 mod string;
 mod sym;
 
@@ -394,6 +395,52 @@ pub static TABLE: &[Builtin] = &[
     subr("GET-OUTPUT-STREAM-LIST", io_::get_output_stream_list),
     subr("LOAD", io_::load),
     subr("FORMAT", format::format),
+    subr("ELT", seq::elt),
+    subr("MAP", seq::map),
+    subr("MAP-INTO", seq::map_into),
+    subr("EVERY", seq::every),
+    subr("SOME", seq::some),
+    subr("NOTANY", seq::notany),
+    subr("NOTEVERY", seq::notevery),
+    subr("REMOVE", seq::remove),
+    subr("REMOVE-IF", seq::remove_if),
+    subr("REMOVE-IF-NOT", seq::remove_if_not),
+    subr("DELETE", seq::delete),
+    subr("DELETE-IF", seq::delete_if),
+    subr("DELETE-IF-NOT", seq::delete_if_not),
+    subr("SUBSTITUTE", seq::substitute),
+    subr("SUBSTITUTE-IF", seq::substitute_if),
+    subr("SUBSTITUTE-IF-NOT", seq::substitute_if_not),
+    subr("NSUBSTITUTE", seq::nsubstitute),
+    subr("NSUBSTITUTE-IF", seq::nsubstitute_if),
+    subr("NSUBSTITUTE-IF-NOT", seq::nsubstitute_if_not),
+    subr("COUNT", seq::count),
+    subr("COUNT-IF", seq::count_if),
+    subr("COUNT-IF-NOT", seq::count_if_not),
+    subr("FIND", seq::find),
+    subr("FIND-IF", seq::find_if),
+    subr("FIND-IF-NOT", seq::find_if_not),
+    subr("POSITION", seq::position),
+    subr("POSITION-IF", seq::position_if),
+    subr("POSITION-IF-NOT", seq::position_if_not),
+    subr("SEARCH", seq::search),
+    subr("REDUCE", seq::reduce),
+    subr("REMOVE-DUPLICATES", seq::remove_duplicates),
+    subr("SORT", seq::sort),
+    subr("STABLE-SORT", seq::sort),
+    subr("ADJOIN", seq::adjoin),
+    subr("UNION", seq::union),
+    subr("INTERSECTION", seq::intersection),
+    subr("SET-DIFFERENCE", seq::set_difference),
+    subr("SUBSETP", seq::subsetp),
+    subr("SUBST", seq::subst),
+    subr("NSUBST", seq::nsubst),
+    subr("NSUBST-IF", seq::nsubst_if),
+    subr("NSUBST-IF-NOT", seq::nsubst_if_not),
+    subr("SUBLIS", seq::sublis),
+    subr("NSUBLIS", seq::nsublis),
+    subr("COERCE", seq::coerce),
+    subr("COMPLEMENT", seq::complement),
 ];
 
 impl Interp {

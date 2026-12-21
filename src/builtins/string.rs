@@ -64,7 +64,7 @@ pub fn char(it: &mut Interp, args: &[Value]) -> LResult {
 }
 
 /// Elements of a list, vector or string (as characters).
-fn seq_items(it: &Interp, v: Value) -> LResult<Vec<Value>> {
+pub fn seq_items(it: &Interp, v: Value) -> LResult<Vec<Value>> {
     match it.heap.get(v) {
         _ if v.is_nil() => Ok(Vec::new()),
         Some(Obj::Cons(..)) => Ok(it.list_items(v)),

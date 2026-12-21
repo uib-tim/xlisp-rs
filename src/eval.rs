@@ -1053,6 +1053,24 @@ mod tests {
     }
 
     #[test]
+    fn sequences() {
+        assert_eq!(
+            run(
+                "(remove 'b '(a b c b) :count 1 :from-end t) (delete-if #'oddp (list 1 2 3 4)) \
+                 (substitute #\\x #\\a \"banana\") (position #\\n \"banana\" :from-end t) \
+                 (find 3 #((1) (3 x)) :key #'car) (search '(c d) \"abcd\" :test #'eql) \
+                 (reduce #'+ #(1 2 3) :initial-value 10) (remove-duplicates '(a b a c b)) \
+                 (map 'string #'char-upcase \"abc\") (every #'numberp '(1 2)) \
+                 (sort (list 3 1 2) #'<) (sort \"cab\" #'char<) (union '(a b) '(b c)) \
+                 (subst 'x 'a '(a (b a))) (sublis '((a . 1)) '(a b)) (coerce \"ab\" 'list) \
+                 (funcall (complement #'oddp) 2) (let ((v (vector 1 2))) (setf (elt v 1) 5) v)"
+            ),
+            "(A B C) (2 4) \"bxnxnx\" 4 (3 X) NIL 16 (A C B) \"ABC\" T (1 2 3) \"abc\" \
+             (C A B) (X (B X)) (1 B) (#\\a #\\b) T #(1 5)"
+        );
+    }
+
+    #[test]
     fn errset_macroexpand_and_displacement() {
         assert_eq!(
             run(

@@ -903,6 +903,27 @@ fn set_place(it: &mut Interp, place: Value, val: Value) -> LResult {
         if it.is_cons(l) {
             it.set_car(l, val);
         }
+    } else if fun == it.enter("ELT") {
+        let seq = eval_arg(it, &mut rest)?;
+        it.stack.push(seq);
+        let index = eval_arg(it, &mut rest)?;
+        last(it, rest)?;
+        let Value::Fixnum(mut i) = index else {
+            return error("bad argument type", index);
+        };
+        if it.is_list(seq) {
+            let mut l = seq;
+            while i > 0 && it.is_cons(l) {
+                l = it.cdr(l);
+                i -= 1;
+            }
+            if !it.is_cons(l) || i < 0 {
+                return error("index out of range", index);
+            }
+            it.set_car(l, val);
+        } else {
+            set_element(it, seq, i, index, val)?;
+        }
     } else if fun == aref {
         let arr = eval_arg(it, &mut rest)?;
         it.stack.push(arr);
