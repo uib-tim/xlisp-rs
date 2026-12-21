@@ -54,6 +54,7 @@ The Lisp runtime files are built into the binary. To use your own copies, set `X
 ## Credits and licence
 
 XLISP-PLUS: Tom Almy and contributors, based on XLISP by David Betz.
+Rust port: Miquel A. Cabot (Universitat de les Illes Balears).
 Original home page: <https://almy.us/xlisp.html>
 
 XLISP-PLUS is distributed for **non-commercial or educational use only**, and so is this port.

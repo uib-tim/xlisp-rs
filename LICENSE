@@ -1,4 +1,5 @@
-xlisp-rs is a Rust port of XLISP-PLUS 3.05 and inherits its licence terms.
+xlisp-rs is a Rust port of XLISP-PLUS 3.05 by Miquel A. Cabot
+(Universitat de les Illes Balears) and inherits its licence terms.
 
 XLISP-PLUS is distributed for NON-COMMERCIAL OR EDUCATIONAL USE ONLY.
 
