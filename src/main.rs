@@ -11,6 +11,7 @@ mod number;
 mod object;
 mod printer;
 mod reader;
+mod structs;
 mod symbol;
 mod value;
 

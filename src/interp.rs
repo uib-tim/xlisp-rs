@@ -29,6 +29,12 @@ pub struct Syms {
     pub read_base: Value,
     pub print_base: Value,
     pub hash_table: Value,
+    /// DEFSTRUCT: slot descriptions and print function properties, and the
+    /// internal parameter names S and X of the generated functions.
+    pub sslots: Value,
+    pub prntfunc: Value,
+    pub s: Value,
+    pub x: Value,
     pub self_: Value,
     pub k_new: Value,
     pub k_isnew: Value,
@@ -125,9 +131,10 @@ pub struct Interp {
     /// value, the one returned. Reset by every atom and every subr that is
     /// not marked `mv` in the builtin table.
     pub results: Option<Vec<Value>>,
-    /// Objects met by the (pure) printer whose `:PRIN1` method is Lisp code:
-    /// (offset in the output, object). `print_to_vec` runs them.
-    pub print_pending: std::cell::RefCell<Vec<(usize, Value)>>,
+    /// Values met by the (pure) printer that print with Lisp code (objects
+    /// with a `:PRIN1` method, structures with a print function):
+    /// (offset in the output, value, print level). `print_to_vec` runs them.
+    pub print_pending: std::cell::RefCell<Vec<(usize, Value, i64)>>,
 }
 
 impl Interp {
@@ -191,6 +198,10 @@ impl Interp {
             read_base: self.enter("*READ-BASE*"),
             print_base: self.enter("*PRINT-BASE*"),
             hash_table: self.enter("HASH-TABLE"),
+            sslots: self.enter("*STRUCT-SLOTS*"),
+            prntfunc: self.enter("*STRUCT-PRINT-FUNCTION*"),
+            s: self.intern(b"S", self.xlisp_pack),
+            x: self.intern(b"X", self.xlisp_pack),
             self_: self.enter("SELF"),
             k_new: self.enter(":NEW"),
             k_isnew: self.enter(":ISNEW"),

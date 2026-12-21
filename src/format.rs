@@ -1,7 +1,7 @@
 //! FORMAT (C: `xformat` and `xlformat1` in xlfio.c).
 //!
-//! ponytail: directives ~A ~S ~D ~B ~O ~X ~E ~F ~G ~% ~& ~| ~~ ~T ~* ~P
-//! ~newline ~{ ~} ~^ are done; ~( ~[ ~? ~R come with formattest (milestone 4).
+//! Directives: ~A ~S ~D ~B ~O ~X ~R ~E ~F ~G ~% ~& ~| ~~ ~T ~* ~P ~?
+//! ~newline ~( ~) ~[ ~; ~] ~{ ~} ~^, as in XLISP-PLUS 3.05.
 
 use crate::builtins::{Args, bad, string_arg, too_few};
 use num_traits::Signed;
@@ -19,6 +19,9 @@ const NONE: i64 = -1;
 struct Out {
     stream: Value,
     buf: Vec<u8>,
+    /// C `abort_iteration` for `~:^`: 0 outside `~:{`, -1 when more
+    /// sublists follow, 1 on the last one.
+    abort: i8,
 }
 
 impl Out {
@@ -39,13 +42,19 @@ impl Out {
     }
 }
 
-/// Arguments of one (sub)format: C `xlargv`/`xlargc` plus `oldargc` for `~:*`.
+/// Arguments of one (sub)format: C `xlargv`/`xlargc`; `base` is where the
+/// current full recursion started (C `oldargc`), the limit of `~:*` and `~@*`.
 struct FArgs<'a> {
     v: &'a [Value],
     pos: usize,
+    base: usize,
 }
 
-impl FArgs<'_> {
+impl<'a> FArgs<'a> {
+    fn new(v: &'a [Value]) -> Self {
+        FArgs { v, pos: 0, base: 0 }
+    }
+
     fn next(&mut self) -> LResult {
         let a = *self.v.get(self.pos).ok_or_else(too_few)?;
         self.pos += 1;
@@ -87,16 +96,9 @@ pub fn format(it: &mut Interp, args: &[Value]) -> LResult {
     let mut out = Out {
         stream,
         buf: Vec::new(),
+        abort: 0,
     };
-    let r = run(
-        it,
-        &mut out,
-        &fmt,
-        &mut FArgs {
-            v: a.rest(),
-            pos: 0,
-        },
-    );
+    let r = run(it, &mut out, &fmt, &mut FArgs::new(a.rest()));
     out.flush(it);
     it.stack.truncate(sp);
     r?;
@@ -233,7 +235,11 @@ fn run(it: &mut Interp, out: &mut Out, fmt: &[u8], args: &mut FArgs) -> LResult<
                 let v = args.next()?;
                 opt_print(it, out, v, d.ch == b'S', &d.pp, d.colon, d.atsign)?;
             }
-            b'D' | b'B' | b'O' | b'X' => {
+            b'R' if d.npp == 0 => match args.next()? {
+                Value::Fixnum(n) => english_or_roman(out, n, d.colon, d.atsign)?,
+                v => return error("~R requires a FIXNUM value", v),
+            },
+            b'D' | b'B' | b'O' | b'X' | b'R' => {
                 let v = args.next()?;
                 num_print(it, out, v, &mut d)?;
             }
@@ -252,16 +258,16 @@ fn run(it: &mut Interp, out: &mut Out, fmt: &[u8], args: &mut FArgs) -> LResult<
             b'|' => out.pad(0x0c, if p0 < 0 { 1 } else { p0 }),
             b'~' => out.pad(b'~', p0.max(1)),
             b'*' => {
-                let total = args.v.len();
+                let total = args.v.len() - args.base;
                 if d.atsign {
                     let n = p0.max(0) as usize;
                     if n > total {
                         return Err(too_few());
                     }
-                    args.pos = n;
+                    args.pos = args.base + n;
                 } else if d.colon {
                     let n = if p0 < 0 { 1 } else { p0 as usize };
-                    args.pos -= n.min(args.pos);
+                    args.pos -= n.min(args.pos - args.base);
                 } else {
                     let n = if p0 < 0 { 1 } else { p0 as usize };
                     if n > args.left() {
@@ -307,7 +313,7 @@ fn run(it: &mut Interp, out: &mut Out, fmt: &[u8], args: &mut FArgs) -> LResult<
             }
             b'P' => {
                 if d.colon {
-                    if args.pos == 0 {
+                    if args.pos == args.base {
                         return Err(too_few());
                     }
                     args.pos -= 1;
@@ -322,13 +328,53 @@ fn run(it: &mut Interp, out: &mut Out, fmt: &[u8], args: &mut FArgs) -> LResult<
             }
             b'{' => {
                 iterate(it, out, &fmt[i..], args, &d)?;
-                i = match skip_past(fmt, i, b'}', false) {
-                    Some(j) => j,
-                    None => {
-                        let s = it.make_string(fmt);
-                        return error("incomplete ~{ directive", s);
+                i = closing(it, fmt, i, b'}', "incomplete ~{ directive")?;
+            }
+            b'?' => {
+                let sub_fmt = string_arg(it, args.next()?)?;
+                if d.atsign {
+                    run(it, out, &sub_fmt, args)?;
+                } else {
+                    let l = args.next()?;
+                    if !it.is_list(l) {
+                        return bad(l);
                     }
+                    let sub = it.list_items(l);
+                    run(it, out, &sub_fmt, &mut FArgs::new(&sub))?;
+                }
+            }
+            b'(' => {
+                let fcn = match (d.colon, d.atsign) {
+                    (true, true) => b'U',
+                    (true, false) => b'C',
+                    (false, true) => b'S',
+                    _ => b'D',
                 };
+                out.flush(it);
+                let tmp = it.make_ustream(b"");
+                it.stack.push(tmp);
+                let mut sub = Out {
+                    stream: tmp,
+                    buf: Vec::new(),
+                    abort: out.abort,
+                };
+                let r = run(it, &mut sub, &fmt[i..], args);
+                sub.flush(it);
+                it.stack.pop();
+                r?;
+                let mut text = it.ustream_take(tmp);
+                crate::builtins::string::convert_case(&mut text, fcn);
+                out.buf.extend_from_slice(&text);
+                i = closing(it, fmt, i, b')', "incomplete ~( directive")?;
+            }
+            b'[' => {
+                conditional(it, out, fmt, i, args, &d)?;
+                i = closing(it, fmt, i, b']', "incomplete ~[ directive")?;
+            }
+            b'^' if d.npp == 0 && d.colon && out.abort != 0 => {
+                if out.abort > 0 {
+                    return Ok(());
+                }
             }
             b'^' => {
                 let stop = match d.npp {
@@ -348,6 +394,203 @@ fn run(it: &mut Interp, out: &mut Out, fmt: &[u8], args: &mut FArgs) -> LResult<
             }
         }
     }
+    Ok(())
+}
+
+/// The index after the `~tch` closing the directive whose text starts at `i`.
+fn closing(it: &mut Interp, fmt: &[u8], i: usize, tch: u8, msg: &str) -> LResult<usize> {
+    match skip_past(fmt, i, tch, false) {
+        Some(j) => Ok(j),
+        None => {
+            let s = it.make_string(fmt);
+            error(msg, s)
+        }
+    }
+}
+
+/// C `conditional_print`: `~[`, `~:[` and `~@[`; clauses start at `fmt[i..]`.
+fn conditional(
+    it: &mut Interp,
+    out: &mut Out,
+    fmt: &[u8],
+    i: usize,
+    args: &mut FArgs,
+    d: &Directive,
+) -> LResult<()> {
+    if d.atsign {
+        if !args.next()?.is_nil() {
+            args.pos -= 1;
+            run(it, out, &fmt[i..], args)?;
+        }
+        return Ok(());
+    }
+    if d.colon {
+        let start = if args.next()?.is_nil() {
+            i
+        } else {
+            match skip_past(fmt, i, b';', false) {
+                Some(j) => j,
+                None => {
+                    let s = it.make_string(&fmt[i..]);
+                    return error("missing 'true' clause", s);
+                }
+            }
+        };
+        return run(it, out, &fmt[start..], args);
+    }
+    let mut count = d.pp[0];
+    if count < 0 {
+        count = match args.next()? {
+            Value::Fixnum(n) => n,
+            v => return bad(v),
+        };
+    }
+    let mut at = Some(i);
+    while count > 0 {
+        count -= 1;
+        at = at.and_then(|j| skip_past(fmt, j, b';', false));
+        if at.is_none() {
+            break;
+        }
+    }
+    // Out of range: the `~:;` default clause, if any.
+    if let Some(j) = at.or_else(|| skip_past(fmt, i, b';', true)) {
+        run(it, out, &fmt[j..], args)?;
+    }
+    Ok(())
+}
+
+const SINGLES: [&str; 10] = [
+    "", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+];
+const TEENS: [&str; 10] = [
+    "ten",
+    "eleven",
+    "twelve",
+    "thirteen",
+    "fourteen",
+    "fifteen",
+    "sixteen",
+    "seventeen",
+    "eighteen",
+    "nineteen",
+];
+const ORD: [&str; 10] = [
+    "", "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth",
+];
+const TENS: [&str; 10] = [
+    "", "", "twent", "thirt", "fort", "fift", "sixt", "sevent", "eight", "ninet",
+];
+
+/// C `english_print`: 1..=999 in words, then `units` and an optional comma.
+fn english(out: &mut Vec<u8>, mut val: u64, units: &str, ordinal: bool, comma: bool) {
+    let mut put = |s: &str| out.extend_from_slice(s.as_bytes());
+    if val > 99 {
+        let digit = (val / 100) as usize;
+        let remainder = !val.is_multiple_of(100);
+        put(SINGLES[digit]);
+        if ordinal && !remainder {
+            put(" hundredth");
+        } else {
+            put(" hundred");
+            if remainder {
+                put(" and ");
+            }
+        }
+        val %= 100;
+    }
+    let v = val as usize;
+    if v > 0 {
+        if v < 10 {
+            put(if ordinal { ORD[v] } else { SINGLES[v] });
+        } else if v <= 19 {
+            put(TEENS[v - 10]);
+            if ordinal {
+                put("th");
+            }
+        } else {
+            put(TENS[v / 10]);
+            if !v.is_multiple_of(10) {
+                put("y-");
+                put(if ordinal {
+                    ORD[v % 10]
+                } else {
+                    SINGLES[v % 10]
+                });
+            } else {
+                put(if ordinal { "ieth" } else { "y" });
+            }
+        }
+    }
+    put(units);
+    if comma {
+        put(", ");
+    }
+}
+
+/// C `roman_print` for one decimal digit with its (one, five, ten) letters.
+fn roman(out: &mut Vec<u8>, mut val: i64, chars: &[u8; 3], oldstyle: bool) {
+    if val == 9 && !oldstyle {
+        out.extend_from_slice(&[chars[0], chars[2]]);
+        return;
+    }
+    if val >= 5 {
+        out.push(chars[1]);
+        val -= 5;
+    }
+    if val == 4 && !oldstyle {
+        out.extend_from_slice(&[chars[0], chars[1]]);
+    } else {
+        out.extend(std::iter::repeat_n(chars[0], val as usize));
+    }
+}
+
+/// C `string_print`: `~R` cardinal, `~:R` ordinal, `~@R` and `~:@R` roman numerals.
+fn english_or_roman(out: &mut Out, value: i64, colon: bool, atsign: bool) -> LResult<()> {
+    let o = &mut out.buf;
+    if atsign {
+        if colon && !(1..=4999).contains(&value) {
+            return crate::value::fail("~@:R format value must be within 1 through 4999");
+        }
+        if !colon && !(1..=3999).contains(&value) {
+            return crate::value::fail("~@R format value must be within 1 through 3999");
+        }
+        roman(o, (value / 1000) % 10, b"M  ", colon);
+        roman(o, (value / 100) % 10, b"CDM", colon);
+        roman(o, (value / 10) % 10, b"XLC", colon);
+        roman(o, value % 10, b"IVX", colon);
+        return Ok(());
+    }
+    if value == 0 {
+        o.extend_from_slice(if colon { b"zeroth" } else { b"zero" });
+        return Ok(());
+    }
+    if value < 0 {
+        o.extend_from_slice(b"minus ");
+    }
+    let mut v = value.unsigned_abs();
+    // "thosandth" is the C spelling.
+    for (scale, name, nth) in [
+        (1_000_000_000_000_000_000, " quintillion", " quintillionth"),
+        (1_000_000_000_000_000, " quadrillion", " quadrillionth"),
+        (1_000_000_000_000, " trillion", " trillionth"),
+        (1_000_000_000, " billion", " billionth"),
+        (1_000_000, " million", " millionth"),
+        (1_000, " thousand", " thosandth"),
+    ] {
+        let digit = v / scale;
+        v -= digit * scale;
+        if digit > 0 {
+            english(
+                o,
+                digit,
+                if colon && v == 0 { nth } else { name },
+                false,
+                v > 0,
+            );
+        }
+    }
+    english(o, v, "", colon, false);
     Ok(())
 }
 
@@ -380,24 +623,29 @@ fn iterate(
         }
         it.list_items(l)
     };
+    out.abort = 0;
     if d.colon {
         // Each element is the argument list of one iteration.
-        for item in items {
+        let n = items.len();
+        for (k, &item) in items.iter().enumerate() {
             if count == 0 {
                 break;
             }
             once = false;
             let sub = it.list_items(item);
-            run(it, out, body, &mut FArgs { v: &sub, pos: 0 })?;
+            out.abort = if k + 1 < n { -1 } else { 1 };
+            run(it, out, body, &mut FArgs::new(&sub))?;
             count -= 1;
         }
         if once {
-            run(it, out, body, &mut FArgs { v: &[], pos: 0 })?;
+            out.abort = 1;
+            run(it, out, body, &mut FArgs::new(&[]))?;
         }
     } else {
-        let mut fa = FArgs { v: &items, pos: 0 };
+        let mut fa = FArgs::new(&items);
         while (fa.left() > 0 || once) && count != 0 {
             once = false;
+            fa.base = fa.pos; // C: each pass is a full recursion
             run(it, out, body, &mut fa)?;
             count -= 1;
         }
@@ -473,16 +721,25 @@ fn num_print(it: &mut Interp, out: &mut Out, v: Value, d: &mut Directive) -> LRe
             return opt_print(it, out, v, false, &pp, false, false);
         }
     };
-    let fill = if d.pp[1] < 0 { b' ' } else { d.pp[1] as u8 };
     let radix = match d.ch {
         b'D' => 10,
         b'B' => 2,
         b'O' => 8,
-        _ => 16,
+        b'X' => 16,
+        _ => {
+            // ~radix,mincol,padchar,commachar,intervalR
+            let r = d.pp[0];
+            if !(2..=36).contains(&r) {
+                return error("bad radix specified", Value::Fixnum(r));
+            }
+            d.pp.copy_within(1.., 0);
+            r as u32
+        }
     };
+    let fill = if d.pp[1] < 0 { b' ' } else { d.pp[1] as u8 };
     let mut digits = n.magnitude().to_str_radix(radix);
-    if !matches!(v, Value::Fixnum(_)) {
-        // C prints bignum digits with cvtbignumstr, in upper case.
+    if !matches!(v, Value::Fixnum(_)) || d.ch == b'R' {
+        // C prints bignums (and ~R through a bignum) with cvtbignumstr, in upper case.
         digits.make_ascii_uppercase();
     }
     let sign = if n.is_negative() {

@@ -1127,6 +1127,22 @@ mod tests {
     }
 
     #[test]
+    fn structs_typep_and_format() {
+        assert_eq!(
+            run(
+                "(defstruct pt x (y (+ 1 2))) (setq p (make-pt :x 1)) (setf (pt-x p) 5) \
+                 (list (pt-x p) (pt-y p) (pt-p p) (pt-p 3)) (copy-pt #s(pt x 2)) \
+                 (typep 3 'integer) (typep p 'pt) (typep \"a\" '(or integer string)) \
+                 (format nil \"~R ~:R ~@R ~(~A~) ~:@(~A~)\" 21 2 14 \"AB\" \"cd\") \
+                 (format nil \"~[a~;b~:;z~] ~:[n~;y~] ~? ~3,4,'0R\" 5 t \"~A\" '(q) 5) \
+                 (string-capitalize \"hello WORLD 1st\")"
+            ),
+            "PT #S(PT X 1 Y 3) 5 (5 3 T NIL) #S(PT X 2 Y 3) T T T \
+             \"twenty-one second XIV ab CD\" \"z y Q 0012\" \"Hello World 1St\""
+        );
+    }
+
+    #[test]
     fn errset_macroexpand_and_displacement() {
         assert_eq!(
             run(

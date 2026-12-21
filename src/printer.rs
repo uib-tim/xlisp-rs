@@ -46,11 +46,20 @@ impl Interp {
         self.stack.push(v);
         let mut shift = 0;
         let mut r = Ok(());
-        for (pos, obj) in pending {
+        for (pos, obj, level) in pending {
             let s = self.make_ustream(b"");
             self.stack.push(s);
-            let cls = self.class_of(obj);
-            if let Err(e) = self.send_msg(obj, cls, self.s.k_prin1, &[s]) {
+            let res = if self.is_object(obj) {
+                let cls = self.class_of(obj);
+                self.send_msg(obj, cls, self.s.k_prin1, &[s])
+            } else {
+                // C `xlprstruct`: (print-function struct stream level).
+                let ty = self.elems_of(obj)[0];
+                let name = self.get_prop(ty, self.s.prntfunc);
+                self.get_fun(name)
+                    .and_then(|f| self.apply(f, &[obj, s, Value::Fixnum(level)]))
+            };
+            if let Err(e) = res {
                 r = Err(e);
                 break;
             }
@@ -182,17 +191,34 @@ impl Interp {
                 self.print_l(*i, esc, out, level, length);
                 out.push(b')');
             }
-            // ponytail: other structures print as #S(...) with DEFSTRUCT (xlprstruct).
+            Obj::Struct(items) if items[0] == self.s.hash_table => {
+                out.extend_from_slice(format!("#<Hash-table: #{:x}>", address(v)).as_bytes());
+            }
+            Obj::Struct(items) if !self.get_prop(items[0], self.s.prntfunc).is_nil() => {
+                self.print_pending.borrow_mut().push((out.len(), v, *level));
+            }
+            // C `xlprstruct`: #S(type slot value ...); parts print with a fresh level.
             Obj::Struct(items) => {
-                let tag = if items[0] == self.s.hash_table {
-                    "Hash-table"
-                } else {
-                    "Struct"
-                };
-                out.extend_from_slice(format!("#<{tag}: #{:x}>", address(v)).as_bytes());
+                out.extend_from_slice(b"#S(");
+                self.print(items[0], esc, out);
+                let mut slots = self.get_prop(items[0], self.s.sslots);
+                for &item in &items[1..] {
+                    if !self.is_cons(slots) {
+                        break;
+                    }
+                    let desc = self.car(slots);
+                    if self.is_cons(desc) {
+                        out.push(b' ');
+                        self.print(self.car(desc), esc, out);
+                        out.push(b' ');
+                        self.print(item, esc, out);
+                    }
+                    slots = self.cdr(slots);
+                }
+                out.push(b')');
             }
             Obj::Object(_) if self.default_prin1(v) => self.put_object(v, out),
-            Obj::Object(_) => self.print_pending.borrow_mut().push((out.len(), v)),
+            Obj::Object(_) => self.print_pending.borrow_mut().push((out.len(), v, *level)),
             Obj::Free => out.extend_from_slice(format!("#<Free: #{:x}>", address(v)).as_bytes()),
         }
     }

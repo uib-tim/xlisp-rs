@@ -49,6 +49,13 @@ impl Interp {
         }
     }
 
+    pub fn elems_of(&self, v: Value) -> &[Value] {
+        match self.heap.get(v) {
+            Some(Obj::Object(items) | Obj::Vector(items) | Obj::Struct(items)) => items,
+            _ => &[],
+        }
+    }
+
     pub fn class_of(&self, obj: Value) -> Value {
         self.elems(obj)[0]
     }

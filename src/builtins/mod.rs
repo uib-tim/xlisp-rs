@@ -7,7 +7,7 @@
 pub mod hash;
 mod list;
 mod seq;
-mod string;
+pub mod string;
 mod sym;
 
 use crate::control as c;
@@ -15,6 +15,7 @@ use crate::format;
 use crate::interp::Interp;
 use crate::io as io_;
 use crate::number as n;
+use crate::number::Num;
 use crate::reader::{RM_HASH, RM_SEMI};
 use crate::value::{LResult, Obj, Unwind, Value, error, fail};
 
@@ -110,6 +111,13 @@ pub static TABLE: &[Builtin] = &[
     read_macro(crate::object::obshow),
     read_macro(crate::object::obprin1),
     subr("OBJECTP", crate::object::objectp),
+    subr("TYPEP", typep),
+    fsubr("DEFSTRUCT", crate::structs::defstruct),
+    subr("%STRUCT-TYPE-P", crate::structs::struct_type_p),
+    subr("%MAKE-STRUCT", crate::structs::make_struct),
+    subr("%COPY-STRUCT", crate::structs::copy_struct),
+    subr("%STRUCT-REF", crate::structs::struct_ref),
+    subr("%STRUCT-SET", crate::structs::struct_set),
     subr("SEND", crate::object::send).mv(),
     subr("SEND-SUPER", crate::object::send_super).mv(),
     // special forms (C xlcont.c)
@@ -387,6 +395,8 @@ pub static TABLE: &[Builtin] = &[
     subr("STRING-UPCASE", string::string_upcase),
     subr("STRING-DOWNCASE", string::string_downcase),
     subr("NSTRING-UPCASE", string::nstring_upcase),
+    subr("STRING-CAPITALIZE", string::string_capitalize),
+    subr("NSTRING-CAPITALIZE", string::nstring_capitalize),
     subr("NSTRING-DOWNCASE", string::nstring_downcase),
     subr("STRING-TRIM", string::string_trim),
     subr("STRING-LEFT-TRIM", string::string_left_trim),
@@ -492,6 +502,39 @@ impl Interp {
                 let f = self.heap.alloc(Obj::Subr(id as u16));
                 self.set_function(sym, f);
             }
+        }
+        // C `xlsymbols`: type names (a_*) exist in XLISP from the start, so code
+        // read later in USER finds them.
+        for name in [
+            "SUBR",
+            "FSUBR",
+            "FIXNUM",
+            "FLONUM",
+            "OBJECT",
+            "FILE-STREAM",
+            "ARRAY",
+            "CLOSURE",
+            "CHARACTER",
+            "UNNAMED-STREAM",
+            "LIST",
+            "NUMBER",
+            "NULL",
+            "ATOM",
+            "STREAM",
+            "SATISFIES",
+            "STRUCT",
+            "COMPLEX",
+            "INTEGER",
+            "REAL",
+            "RATIO",
+            "RATIONAL",
+            "BIGNUM",
+            "UNSIGNED-BYTE",
+            "SIGNED-BYTE",
+            "PACKAGE",
+            "RANDOM-STATE",
+        ] {
+            self.enter(name);
         }
         // C `xlinit`: synonyms share the subr.
         for (alias, name) in [
@@ -735,9 +778,14 @@ fn gc(it: &mut Interp, args: &[Value]) -> LResult {
 /// C `xtype`.
 fn type_of(it: &mut Interp, args: &[Value]) -> LResult {
     let v = one(args)?;
+    Ok(type_symbol(it, v))
+}
+
+/// The TYPE-OF of a value (NIL for unbound or free).
+fn type_symbol(it: &mut Interp, v: Value) -> Value {
     let name = match v {
         Value::Nil => "LIST",
-        Value::Unbound => return Ok(Value::Nil),
+        Value::Unbound => return Value::Nil,
         Value::Fixnum(_) => "FIXNUM",
         Value::Flonum(_) => "FLONUM",
         Value::Char(_) => "CHARACTER",
@@ -757,12 +805,97 @@ fn type_of(it: &mut Interp, args: &[Value]) -> LResult {
             Obj::Bignum(_) => "BIGNUM",
             Obj::Ratio(_) => "RATIO",
             Obj::Complex(..) => "COMPLEX",
-            Obj::Struct(items) => return Ok(items[0]),
+            Obj::Struct(items) => return items[0],
             Obj::Object(_) => "OBJECT",
-            Obj::Free => return Ok(Value::Nil),
+            Obj::Free => return Value::Nil,
         },
     };
-    Ok(it.enter(name))
+    it.enter(name)
+}
+
+/// `(typep value type)`.
+fn typep(it: &mut Interp, args: &[Value]) -> LResult {
+    let (v, ty) = two(args)?;
+    let r = xltypep(it, v, ty)?;
+    Ok(bool_val(it, r))
+}
+
+/// C `xltypep`. `v` and `ty` are rooted by the caller (SATISFIES evaluates).
+fn xltypep(it: &mut Interp, v: Value, ty: Value) -> LResult<bool> {
+    if it.is_symbol(ty) || ty.is_nil() {
+        let is = |it: &mut Interp, name: &str| ty == it.enter(name);
+        if ty == it.s.t {
+            return Ok(true);
+        }
+        if is(it, "NULL") {
+            return Ok(v.is_nil());
+        }
+        if is(it, "ATOM") {
+            return Ok(!it.is_cons(v));
+        }
+        if is(it, "STREAM") {
+            return Ok(matches!(it.heap.get(v), Some(Obj::Stream(_))));
+        }
+        if is(it, "FUNCTION") {
+            let f = matches!(it.heap.get(v), Some(Obj::Subr(_) | Obj::Closure(_)))
+                || it.is_symbol(v)
+                || (it.is_cons(v) && it.car(v) == it.s.lambda);
+            return Ok(f);
+        }
+        if v.is_nil() {
+            return Ok(is(it, "LIST") || is(it, "SYMBOL"));
+        }
+        if let Some(Obj::Struct(items)) = it.heap.get(v) {
+            let first = items[0];
+            return Ok((is(it, "STRUCT") && first != it.s.hash_table) || first == ty);
+        }
+        let n = it.num(v);
+        if is(it, "NUMBER") {
+            return Ok(n.is_some());
+        }
+        if is(it, "INTEGER") {
+            return Ok(matches!(n, Some(Num::Fix(_) | Num::Big(_))));
+        }
+        if is(it, "REAL") {
+            return Ok(n.is_some_and(|n| !matches!(n, Num::Cpx(_))));
+        }
+        if is(it, "RATIONAL") {
+            return Ok(matches!(n, Some(Num::Fix(_) | Num::Big(_) | Num::Rat(_))));
+        }
+        // C `xlcvttype`: the TYPE-OF name, with LIST a synonym of CONS.
+        let actual = type_symbol(it, v);
+        return Ok(actual == ty || (is(it, "LIST") && it.is_cons(v)));
+    }
+    if it.is_cons(ty) {
+        let (f, rest) = (it.car(ty), it.cdr(ty));
+        let one_arg = it.is_cons(rest) && !it.is_cons(it.cdr(rest));
+        let named = |it: &mut Interp, name: &str| f == it.enter(name);
+        if named(it, "NOT") && one_arg {
+            return Ok(!xltypep(it, v, it.car(rest))?);
+        }
+        if named(it, "SATISFIES") && one_arg {
+            let r = it.apply(it.car(rest), &[v])?;
+            return Ok(!r.is_nil());
+        }
+        if named(it, "OBJECT") && one_arg {
+            let c = it.car(rest);
+            let c = if it.is_symbol(c) { it.value(c) } else { c };
+            return Ok(it.is_object(v) && it.class_of(v) == c);
+        }
+        if named(it, "AND") || named(it, "OR") {
+            let and = named(it, "AND");
+            for t in it.list_items(rest) {
+                if xltypep(it, v, t)? != and {
+                    return Ok(!and);
+                }
+            }
+            return Ok(and);
+        }
+        if named(it, "MEMBER") {
+            return Ok(it.list_items(rest).into_iter().any(|x| it.eql(x, v)));
+        }
+    }
+    error("bad type specifier", ty)
 }
 
 /// C `xexit`.
