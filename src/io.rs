@@ -48,6 +48,11 @@ impl Input {
         Some(self.line[self.pos - 1])
     }
 
+    /// The next `getc` reads a new line from the source.
+    fn at_line_end(&self) -> bool {
+        self.back.is_empty() && self.pos == self.line.len()
+    }
+
     /// Drop the rest of the buffered line (C `osflush`).
     fn flush(&mut self) {
         self.back.clear();
@@ -343,9 +348,12 @@ impl Interp {
             }
             Some(Obj::Stream(Stream::Console)) => {
                 let _ = io::stdout().flush();
+                let fresh = self.stdin.at_line_end();
                 let c = self.stdin.getc();
-                if c == Some(b'\n') {
-                    self.console_col = 0; // the terminal echoed the user's Enter
+                if fresh && c.is_some() {
+                    // C `ostgetc`: a line was read, the user's Enter ended it.
+                    self.console_col = 0;
+                    self.console_line.borrow_mut().clear();
                 }
                 if let (Some(t), Some(c)) = (&mut self.transcript, c) {
                     let _ = t.write_all(&[c]);
