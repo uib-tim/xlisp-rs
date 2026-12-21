@@ -45,7 +45,9 @@ impl Interp {
             match self.heap.get(v).unwrap() {
                 Obj::Cons(a, d) => work.extend([*a, *d]),
                 Obj::Symbol(s) => work.extend([s.value, s.function, s.plist, s.package]),
-                Obj::Vector(items) | Obj::Struct(items) => work.extend_from_slice(items),
+                Obj::Vector(items) | Obj::Struct(items) | Obj::Object(items) => {
+                    work.extend_from_slice(items)
+                }
                 Obj::Package(p) => {
                     work.extend(p.internal.values());
                     work.extend(p.external.values());

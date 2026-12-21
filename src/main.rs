@@ -8,6 +8,7 @@ mod gc;
 mod interp;
 mod io;
 mod number;
+mod object;
 mod printer;
 mod reader;
 mod symbol;
@@ -154,10 +155,17 @@ fn repl(it: &mut Interp, batch: bool) {
                 // C: every value on its own line; none for (values).
                 let vals = it.values_of(v);
                 let out = it.std_stream("*STANDARD-OUTPUT*");
-                for v in vals {
+                let sp = it.stack.len();
+                it.stack.extend_from_slice(&vals);
+                let r = vals.into_iter().try_for_each(|v| {
                     it.fresh_line(out);
-                    it.print_to(out, v, true);
+                    it.print_to(out, v, true)?;
                     it.put(out, b"\n");
+                    Ok(())
+                });
+                it.stack.truncate(sp);
+                if r.is_err() {
+                    toplevel_error(it, r, batch);
                 }
             }
             Err(e) => {
@@ -236,7 +244,7 @@ mod tests {
         let v = it.read(inp).unwrap().unwrap();
         it.set_value(it.s.print_level, Value::Fixnum(2));
         it.set_value(it.s.print_length, Value::Fixnum(3));
-        assert_eq!(it.print_to_vec(v, true), b"(1 (2 #) 5 ... )");
+        assert_eq!(it.print_to_vec(v, true).unwrap(), b"(1 (2 #) 5 ... )");
     }
 
     #[test]
@@ -245,8 +253,8 @@ mod tests {
         let inp = it.make_ustream(b"(foo-bar |x|)");
         let v = it.read(inp).unwrap().unwrap();
         it.set_value(it.s.print_case, it.s.k_downcase);
-        assert_eq!(it.print_to_vec(v, true), b"(foo-bar |x|)");
+        assert_eq!(it.print_to_vec(v, true).unwrap(), b"(foo-bar |x|)");
         it.set_value(it.s.print_case, it.s.k_capitalize);
-        assert_eq!(it.print_to_vec(v, true), b"(Foo-Bar |x|)");
+        assert_eq!(it.print_to_vec(v, true).unwrap(), b"(Foo-Bar |x|)");
     }
 }

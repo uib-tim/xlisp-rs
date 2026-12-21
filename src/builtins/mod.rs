@@ -59,6 +59,7 @@ const fn fsubr(name: &'static str, f: FSubrFn) -> Builtin {
     }
 }
 
+/// An entry with no symbol: a read macro or a built-in method.
 const fn read_macro(f: SubrFn) -> Builtin {
     Builtin {
         name: None,
@@ -100,6 +101,17 @@ pub static TABLE: &[Builtin] = &[
     read_macro(rm_lpar),
     read_macro(rm_rpar),
     read_macro(rm_semi),
+    // Built-in methods (C xlobj.c); their ids are object::CLNEW..=OBPRIN1.
+    read_macro(crate::object::clnew),
+    read_macro(crate::object::clisnew),
+    read_macro(crate::object::clanswer),
+    read_macro(crate::object::obisnew),
+    read_macro(crate::object::obclass),
+    read_macro(crate::object::obshow),
+    read_macro(crate::object::obprin1),
+    subr("OBJECTP", crate::object::objectp),
+    subr("SEND", crate::object::send).mv(),
+    subr("SEND-SUPER", crate::object::send_super).mv(),
     // special forms (C xlcont.c)
     fsubr("QUOTE", c::quote),
     fsubr("FUNCTION", c::function),
@@ -746,6 +758,7 @@ fn type_of(it: &mut Interp, args: &[Value]) -> LResult {
             Obj::Ratio(_) => "RATIO",
             Obj::Complex(..) => "COMPLEX",
             Obj::Struct(items) => return Ok(items[0]),
+            Obj::Object(_) => "OBJECT",
             Obj::Free => return Ok(Value::Nil),
         },
     };

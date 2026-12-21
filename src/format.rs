@@ -231,15 +231,15 @@ fn run(it: &mut Interp, out: &mut Out, fmt: &[u8], args: &mut FArgs) -> LResult<
             }
             b'A' | b'S' => {
                 let v = args.next()?;
-                opt_print(it, out, v, d.ch == b'S', &d.pp, d.colon, d.atsign);
+                opt_print(it, out, v, d.ch == b'S', &d.pp, d.colon, d.atsign)?;
             }
             b'D' | b'B' | b'O' | b'X' => {
                 let v = args.next()?;
-                num_print(it, out, v, &mut d);
+                num_print(it, out, v, &mut d)?;
             }
             b'E' | b'F' | b'G' => {
                 let v = args.next()?;
-                float_print(it, out, v, &mut d);
+                float_print(it, out, v, &mut d)?;
             }
             b'&' => {
                 let n = if p0 < 0 { 1 } else { p0 };
@@ -414,7 +414,7 @@ fn opt_print(
     pp: &[i64; 7],
     colon: bool,
     atsign: bool,
-) {
+) -> LResult<()> {
     let colinc = pp[1].max(1);
     let minpad = pp[2].max(0);
     let padchar = if pp[3] < 0 { b' ' } else { pp[3] as u8 };
@@ -422,7 +422,7 @@ fn opt_print(
     let text = if colon && v.is_nil() {
         b"()".to_vec()
     } else {
-        it.print_to_vec(v, escape)
+        it.print_to_vec(v, escape)?
     };
     let mut size = text.len() as i64;
     let mut pad = |out: &mut Out| {
@@ -440,6 +440,7 @@ fn opt_print(
     if mincol > 0 && !atsign {
         pad(out);
     }
+    Ok(())
 }
 
 /// Insert `sep` every `every` digits (after an optional sign).
@@ -462,7 +463,7 @@ fn pad_left(out: &mut Out, text: &[u8], mincol: i64, fill: u8) {
 }
 
 /// C `num_print` for ~D ~B ~O ~X: mincol, padchar, commachar, comma-interval.
-fn num_print(it: &mut Interp, out: &mut Out, v: Value, d: &mut Directive) {
+fn num_print(it: &mut Interp, out: &mut Out, v: Value, d: &mut Directive) -> LResult<()> {
     let n = match it.num(v) {
         Some(Num::Fix(n)) => n.into(),
         Some(Num::Big(b)) => b,
@@ -500,10 +501,11 @@ fn num_print(it: &mut Interp, out: &mut Out, v: Value, d: &mut Directive) {
         s.into_bytes()
     };
     pad_left(out, &text, d.pp[0], fill);
+    Ok(())
 }
 
 /// C `num_print` for ~E ~F ~G: mincol, digits after the point, padchar.
-fn float_print(it: &mut Interp, out: &mut Out, v: Value, d: &mut Directive) {
+fn float_print(it: &mut Interp, out: &mut Out, v: Value, d: &mut Directive) -> LResult<()> {
     let x = match it.num(v) {
         Some(Num::Cpx(_)) | None => {
             let pp = [d.pp[0], NONE, NONE, NONE, NONE, NONE, NONE];
@@ -529,6 +531,7 @@ fn float_print(it: &mut Interp, out: &mut Out, v: Value, d: &mut Directive) {
         s.push_str(".0");
     }
     pad_left(out, s.as_bytes(), d.pp[0], fill);
+    Ok(())
 }
 
 /// C `%.*e`: mantissa and an exponent of at least two digits.
