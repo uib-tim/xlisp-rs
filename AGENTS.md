@@ -78,7 +78,8 @@ Integration tests (in `tests/`) run the binary with `XLPATH=req/lsp` and:
    Tests start as `#[ignore]`; **remove the `#[ignore]` when a milestone makes a file pass.**
    See progress with `cargo test --test verify -- --ignored`.
 2. `tests/startup.rs`: `init.lsp` loads from `XLPATH` and from the embedded copy.
-3. (later) load the Euler files in `xlisp_euler/` and compare results (slow ones behind `#[ignore]`).
+3. `tests/euler.rs`: loads each file in `xlisp_euler/` and checks the answers. Calls slower than ~0.5 s
+   (release) are in the ignored `_slow` tests: `cargo test --release --test euler -- --ignored`.
 
 Before considering a change done: `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test`.
 

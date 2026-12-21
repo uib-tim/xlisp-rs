@@ -379,6 +379,21 @@ fn idiv(x: &Num, y: &Num, w: Round) -> LResult<(Num, Num)> {
         }
         return Ok((int(BigInt::from(n)), Fix(r as i64)));
     }
+    if x.is_integer() && y.is_integer() {
+        // Integer division without building a ratio (its gcd is quadratic on bignums).
+        let (xb, yb) = (x.to_big(), y.to_big());
+        if yb.is_zero() {
+            return zero();
+        }
+        let (mut n, mut r) = xb.div_rem(&yb);
+        if !r.is_zero() {
+            let half = (r.abs() * BigInt::from(2)).cmp(&yb.abs());
+            let s = step(w, r.is_positive(), yb.is_positive(), half, n.is_odd());
+            n += s;
+            r -= yb * BigInt::from(s);
+        }
+        return Ok((int(n), int(r)));
+    }
     if x.is_rational() && y.is_rational() {
         if y.zerop() {
             return zero();
