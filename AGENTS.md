@@ -1,6 +1,7 @@
 # AGENTS.md — xlisp-rs
 
 Port of **XLISP-PLUS 3.05** (Tom Almy, based on David Betz's XLISP 2.1) from C to Rust.
+Rust port by Miquel A. Cabot (Universitat de les Illes Balears).
 Targets: Windows x86_64, Linux x86_64 and aarch64, macOS Intel (x86_64), macOS Apple Silicon (aarch64).
 
 Goal: a single `xlisp` binary that runs the original Lisp files in `req/lsp/` **unchanged**
