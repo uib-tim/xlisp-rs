@@ -1,0 +1,92 @@
+# AGENTS.md — xlisp-rs
+
+Port of **XLISP-PLUS 3.05** (Tom Almy, based on David Betz's XLISP 2.1) from C to Rust.
+Targets: Windows x86_64, Linux x86_64, macOS Intel (x86_64), macOS Apple Silicon (aarch64).
+
+Goal: a single `xlisp` binary that runs the original Lisp files in `req/lsp/` **unchanged**
+and passes the original regression tests in `req/lsp/verify/`.
+
+## Repository layout
+
+| Path | What it is | Rule |
+|------|-----------|------|
+| `src_c/sources/` | Original C sources (~45k lines). **The behavioural spec.** | Read-only reference. Never edit. |
+| `req/lsp/` | Lisp runtime files (`init.lsp`, `common.lsp`, `pp.lsp`, `loop.lsp`, ...) and examples | Read-only. The interpreter must load them as-is. |
+| `req/lsp/verify/` | Original regression suite (`verall.lsp`, `verseq.lsp`, `formattest.lsp`, ...) | Primary acceptance tests. |
+| `xlisp_euler/` | Project Euler solutions; exercise bignums, packages, `require` | Secondary acceptance / perf tests. |
+| `doc/XLISPPLUS3.pdf` | User manual (language reference) | Source of truth for documented behaviour. |
+| `doc/Obsolete/xlispins.doc` | Internals description of the C interpreter | Read before designing eval/GC. |
+| `src/` | Rust code (to be created) | Where all new work goes. |
+
+When C source and manual disagree, follow the C source (it is what the Lisp files and tests were run against) and add a comment.
+
+## C → Rust module map
+
+Keep one Rust module per C area so behaviour can be compared side by side:
+
+| C file(s) | Rust module | Content |
+|-----------|-------------|---------|
+| `xlisp.h`, `xldmem.c`, `xldmem.h` | `value.rs`, `gc.rs` | Node types, heap, mark & sweep GC |
+| `xleval.c`, `xlcont.c`, `xljump.c` | `eval.rs`, `control.rs` | Evaluator, special forms, CATCH/THROW, BLOCK/RETURN, TAGBODY/GO, UNWIND-PROTECT |
+| `xlread.c` | `reader.rs` | Reader, readtable, read macros, `#+`/`#-` |
+| `xlprin.c`, `xlpp.c` | `printer.rs` | Printer, `*print-*` variables, pretty print |
+| `xlfio.c`, `xlio.c` | `io.rs`, `format.rs` | Streams, files, FORMAT |
+| `xlmath*.c`, `xlbignum.c` | `number.rs` | Fixnum, flonum, bignum, ratio, complex |
+| `xllist.c`, `xlseq.c`, `xlstr.c`, `xlbfun.c`, `xlsubr.c` | `builtins/*.rs` | Built-in functions |
+| `xlsym.c`, `xlinit.c`, `xlglob.c` | `symbol.rs`, `init.rs` | Symbols, packages, startup |
+| `xlobj.c` | `object.rs` | Object system (Class, Object, `send`) |
+| `xlstruct.c` | `structs.rs` | DEFSTRUCT support |
+| `xlftab.c` | `builtins/mod.rs` | Table of all built-in functions (name → fn, SUBR/FSUBR) |
+| `xldbug.c` | `debug.rs` | Break loop, backtrace, error handling |
+| `xlimage.c`, `dlimage.c` | `image.rs` (late) | SAVE/RESTORE workspace |
+| `xlsys.c`, `*stuff.c`, `unixprim.c` | `os.rs` | OS layer — the only place with `cfg(target_os)` |
+| `xlisp.c` | `main.rs` | CLI + REPL |
+
+Skip entirely: DOS/OS2/Amiga/BeOS stuff files, `gccasm.s`, makefiles, Borland/Windows GUI files, Qt graphics (`*.cpp`, `GRAPHICS` option).
+
+## Design rules
+
+- **Values**: `Value` is a small `Copy` enum/handle (index into a heap arena), not `Rc<RefCell<..>>`. Lisp data is cyclic; refcounting leaks. GC is a tracing mark & sweep like `xldmem.c`, with roots = global symbols + interpreter stacks.
+- **Non-local exits** (errors, THROW, RETURN-FROM, GO, `top-level`, `clean-up`): propagate as `Result<Value, Unwind>`. No panics or `longjmp`-style tricks for control flow. UNWIND-PROTECT must run cleanups on every `Unwind`.
+- **Recursion depth**: honour the C limits (`EDEPTH`/`ADEPTH` in `xlisp.h`) and raise a Lisp error ("evaluation stack overflow") instead of overflowing the Rust stack. Run the interpreter on a thread with a large explicit stack (`std::thread::Builder::stack_size`).
+- **Compile options**: implement the feature set enabled by default in `xlisp.h` for OS X/Linux (PACKAGES, MULVALS, BIGNUMS, COMPLX, LEXBIND, KEYARG, HASHFCNS, SETS, REDUCE, etc.). No Cargo feature flags for them; they are always on.
+- **Case**: reader upcases symbols by default (`READTABLECASE`); printer output must match the C version byte for byte where tests check it.
+- **Text files**: ignore `\r` when reading (files may be CRLF). Path search uses the `XLPATH` environment variable, like the C version.
+- **Platform code** lives only in `os.rs` behind `cfg`. No `unsafe` outside it, and only if unavoidable.
+- **Dependencies**: std first. Acceptable: `num-bigint`/`num-rational`/`num-complex` for numerics, `rustyline` for line editing. Anything else needs a reason in the PR.
+- Error messages and the REPL prompt (`> `, break levels `1> `) copy the C text so the Lisp files that inspect them keep working.
+
+## Build & test
+
+```sh
+cargo build --release
+cargo test                         # unit + integration tests
+cargo run --release -- req/lsp/fib.lsp
+```
+
+Integration tests (in `tests/`) run the binary with `XLPATH=req/lsp` and:
+
+1. load `req/lsp/init.lsp`, then each file in `req/lsp/verify/`; the run fails if output contains `***** Failed test`.
+2. load the Euler files in `xlisp_euler/` and compare results (slow ones behind `#[ignore]`).
+
+Before considering a change done: `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test`.
+
+Cross-platform check (CI matrix, GitHub Actions):
+`x86_64-unknown-linux-gnu`, `x86_64-pc-windows-msvc`, `x86_64-apple-darwin`, `aarch64-apple-darwin`.
+
+## Milestones
+
+Work in this order; each milestone ends with tests passing.
+
+1. Reader + printer + core data types (cons, symbol, fixnum, flonum, string, char, vector).
+2. Evaluator, special forms, closures, lambda lists (`&optional &rest &key &aux`), macros, GC.
+3. Core built-ins until `init.lsp` loads; REPL.
+4. Control flow, multiple values, packages, hash tables, structs, FORMAT → `common.lsp`, `common2.lsp`, `verbind`, `verseq`, `verstruc`, `verprin`, `formattest` pass.
+5. Bignums/ratios/complex → `verround`, Euler problems.
+6. Object system → `verobj`, `classes.lsp`, `collections.lsp`, `vercol`.
+7. Files/streams → `verfiles`; `loop.lsp` → `looptest`.
+8. Debug/break loop, `step.lsp`, `pp.lsp`, `glos.lsp`; SAVE/RESTORE last (own image format; no compatibility with C `.wks` files).
+
+## Licence
+
+XLISP-PLUS is distributed for **non-commercial / educational use only**. This port inherits that restriction. Do not add licence text claiming otherwise.
