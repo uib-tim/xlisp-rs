@@ -34,8 +34,14 @@ pub fn real_ticks() -> i64 {
 /// interactive shell (`$SHELL`, `%COMSPEC%`) when it is empty. Returns the exit code.
 /// ponytail: C returns the raw wait status for a non-empty command; we return the exit code.
 pub fn system(cmd: &str) -> std::io::Result<i32> {
+    let _ = std::io::Write::flush(&mut std::io::stdout());
+    Ok(shell(cmd)?.status()?.code().unwrap_or(-1))
+}
+
+/// The shell command for SYSTEM and POPEN.
+fn shell(cmd: &str) -> std::io::Result<std::process::Command> {
     use std::process::Command;
-    let mut c = if cmd.is_empty() {
+    Ok(if cmd.is_empty() {
         let var = if cfg!(windows) { "COMSPEC" } else { "SHELL" };
         let sh = std::env::var_os(var).ok_or(std::io::ErrorKind::NotFound)?;
         Command::new(sh)
@@ -47,7 +53,17 @@ pub fn system(cmd: &str) -> std::io::Result<i32> {
         let mut c = Command::new("sh");
         c.args(["-c", cmd]);
         c
-    };
-    let _ = std::io::Write::flush(&mut std::io::stdout());
-    Ok(c.status()?.code().unwrap_or(-1))
+    })
+}
+
+/// C `popen`: run `cmd` in the shell with a pipe to its stdin (`write`) or from its stdout.
+pub fn popen(cmd: &str, write: bool) -> std::io::Result<std::process::Child> {
+    use std::process::Stdio;
+    let mut c = shell(cmd)?;
+    if write {
+        c.stdin(Stdio::piped());
+    } else {
+        c.stdout(Stdio::piped());
+    }
+    c.spawn()
 }

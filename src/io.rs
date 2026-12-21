@@ -68,7 +68,16 @@ pub enum Stream {
     Unnamed(VecDeque<u8>),
     /// File opened with OPEN.
     Disk(Box<Disk>),
+    /// Process started with POPEN: we read its stdout (`input`) or write its stdin.
+    Pipe(Box<Pipe>),
     Closed,
+}
+
+pub struct Pipe {
+    pub child: std::process::Child,
+    pub input: Option<Input>,
+    pub name: String,
+    col: usize,
 }
 
 /// A file stream from OPEN (C `FILETABLE` entry plus the stream node flags).
@@ -272,6 +281,7 @@ impl Interp {
         match self.heap.get_mut(s) {
             Some(Obj::Stream(Stream::File(inp))) => inp.getc(),
             Some(Obj::Stream(Stream::Disk(d))) => d.getc(),
+            Some(Obj::Stream(Stream::Pipe(p))) => p.input.as_mut()?.getc(),
             Some(Obj::Stream(Stream::Unnamed(q))) => q.pop_front(),
             Some(Obj::Stream(Stream::Stdin)) => {
                 let _ = io::stdout().flush();
@@ -282,6 +292,9 @@ impl Interp {
                 let c = self.stdin.getc();
                 if c == Some(b'\n') {
                     self.console_col = 0; // the terminal echoed the user's Enter
+                }
+                if let (Some(t), Some(c)) = (&mut self.transcript, c) {
+                    let _ = t.write_all(&[c]);
                 }
                 c
             }
@@ -295,6 +308,11 @@ impl Interp {
         match self.heap.get_mut(s) {
             Some(Obj::Stream(Stream::File(inp))) => inp.back.push(c),
             Some(Obj::Stream(Stream::Disk(d))) => d.back = Some(c),
+            Some(Obj::Stream(Stream::Pipe(p))) => {
+                if let Some(inp) = &mut p.input {
+                    inp.back.push(c)
+                }
+            }
             Some(Obj::Stream(Stream::Unnamed(q))) => q.push_front(c),
             Some(Obj::Stream(Stream::Stdin | Stream::Console)) => self.stdin.back.push(c),
             _ => {}
@@ -311,6 +329,14 @@ impl Interp {
         match self.heap.get_mut(s) {
             Some(Obj::Stream(Stream::Unnamed(q))) => q.extend(bytes),
             Some(Obj::Stream(Stream::Disk(d))) => d.put(bytes),
+            Some(Obj::Stream(Stream::Pipe(p))) => {
+                for &c in bytes {
+                    p.col = if c == b'\n' { 0 } else { p.col + 1 };
+                }
+                if let Some(w) = &mut p.child.stdin {
+                    let _ = w.write_all(bytes);
+                }
+            }
             Some(Obj::Stream(Stream::Stdout { col })) => {
                 for &c in bytes {
                     *col = if c == b'\n' { 0 } else { *col + 1 };
@@ -344,6 +370,9 @@ impl Interp {
                 }
                 let _ = io::stdout().flush();
                 let _ = io::stderr().write_all(&out);
+                if let Some(t) = &mut self.transcript {
+                    let _ = t.write_all(&out);
+                }
             }
             _ => {}
         }
@@ -357,6 +386,7 @@ impl Interp {
             }
             Some(Obj::Stream(Stream::Stdout { col })) => *col,
             Some(Obj::Stream(Stream::Disk(d))) => d.col,
+            Some(Obj::Stream(Stream::Pipe(p))) => p.col,
             Some(Obj::Stream(Stream::Console)) => self.console_col,
             _ => 0,
         }
@@ -395,23 +425,11 @@ impl Interp {
 
     /// C `xlerrprint("error", ...)` on `*ERROR-OUTPUT*`.
     pub fn print_error(&mut self, e: &Unwind) {
-        let (msg, arg) = match e {
-            Unwind::Error { msg, arg } => (msg.as_str(), *arg),
+        match e {
+            Unwind::Error { msg, arg } => self.err_print("error", None, msg, *arg),
             // THROW, RETURN-FROM and GO check their target first, so these can't escape.
-            _ => ("non-local exit escaped to top level", None),
-        };
-        let s = self.std_stream("*ERROR-OUTPUT*");
-        self.fresh_line(s);
-        let mut out = format!("error: {msg}").into_bytes();
-        if let Some(arg) = arg {
-            out.extend_from_slice(b" - ");
-            match self.print_to_vec(arg, true) {
-                Ok(b) => out.extend_from_slice(&b),
-                Err(_) => out.extend_from_slice(b"#<unprintable>"),
-            }
+            _ => self.err_print("error", None, "non-local exit escaped to top level", None),
         }
-        out.push(b'\n');
-        self.put(s, &out);
     }
 
     /// C `xlload`: read and evaluate every expression of a file.
@@ -453,9 +471,7 @@ impl Interp {
         }
         match r {
             Ok(_) => Ok(true),
-            // C: with *BREAKENABLE* the error enters the break loop instead of
-            // being caught here. ponytail: no break loop yet (milestone 8), so
-            // the error goes up to the top level.
+            // With *BREAKENABLE* the break loop has already taken the error.
             Err(e @ Unwind::Error { .. }) if self.value(self.s.breakenable).is_nil() => {
                 self.print_error(&e);
                 Ok(false)
@@ -489,6 +505,10 @@ pub fn stream_arg(it: &mut Interp, v: Option<Value>, output: bool) -> LResult {
         }
         Some(Obj::Stream(Stream::Disk(d))) if !output && !d.read => {
             crate::value::error("can't read write-only file stream", v)
+        }
+        Some(Obj::Stream(Stream::Pipe(p))) if output != p.input.is_none() => {
+            let msg = if output { "can't write read-only file stream" } else { "can't read write-only file stream" };
+            crate::value::error(msg, v)
         }
         Some(Obj::Stream(_)) => Ok(v),
         _ => bad(v),
@@ -1033,6 +1053,7 @@ pub fn open_stream_p(it: &mut Interp, args: &[Value]) -> LResult {
 pub fn input_stream_p(it: &mut Interp, args: &[Value]) -> LResult {
     stream_flag(it, args, |s| match s {
         Stream::Disk(d) => d.read,
+        Stream::Pipe(p) => p.input.is_some(),
         Stream::Closed | Stream::Stdout { .. } => false,
         _ => true,
     })
@@ -1042,6 +1063,7 @@ pub fn input_stream_p(it: &mut Interp, args: &[Value]) -> LResult {
 pub fn output_stream_p(it: &mut Interp, args: &[Value]) -> LResult {
     stream_flag(it, args, |s| match s {
         Stream::Disk(d) => d.write,
+        Stream::Pipe(p) => p.input.is_none(),
         Stream::Closed | Stream::Stdin | Stream::File(_) => false,
         _ => true,
     })
@@ -1080,5 +1102,58 @@ pub fn system(it: &mut Interp, args: &[Value]) -> LResult {
         Ok(0) => Ok(it.s.t),
         Ok(n) => Ok(Value::Fixnum(n as i64)),
         Err(_) => crate::value::fail("error in system call"),
+    }
+}
+
+/// C `xtranscript`: `(dribble [file])` closes the current transcript and opens
+/// a new one; T when a transcript is open.
+pub fn dribble(it: &mut Interp, args: &[Value]) -> LResult {
+    let mut a = Args::new(args);
+    let name = a.opt().map(|v| file_name(it, v)).transpose()?;
+    a.done()?;
+    it.transcript = name.and_then(|n| File::create(n).ok());
+    Ok(crate::builtins::bool_val(it, it.transcript.is_some()))
+}
+
+/// C `Prim_POPEN`: `(popen command &key :direction)`, :input (default) or :output.
+pub fn popen(it: &mut Interp, args: &[Value]) -> LResult {
+    let mut a = Args::new(args);
+    let cmd = file_name(it, a.next()?)?;
+    let [dir] = a.keys(it, [":DIRECTION"])?;
+    let write = match dir {
+        None => false,
+        Some(d) if d == it.enter(":INPUT") => false,
+        Some(d) if d == it.enter(":OUTPUT") => true,
+        Some(d) => return crate::value::error("bad direction", d),
+    };
+    let Ok(mut child) = crate::os::popen(&cmd, write) else {
+        return crate::value::fail("error opening pipe");
+    };
+    let input = child.stdout.take().map(|o| Input::new(BufReader::new(o)));
+    let name = truename_of(&cmd);
+    let pipe = Pipe { child, input, name, col: 0 };
+    Ok(it.heap.alloc(Obj::Stream(Stream::Pipe(Box::new(pipe)))))
+}
+
+/// C `Prim_PCLOSE`: close the pipe and wait; T on exit status 0, else the status.
+pub fn pclose(it: &mut Interp, args: &[Value]) -> LResult {
+    let s = any_stream(it, one(args)?)?;
+    let Some(Obj::Stream(st)) = it.heap.get_mut(s) else {
+        unreachable!()
+    };
+    match st {
+        Stream::Closed => return Ok(Value::Nil),
+        Stream::Pipe(_) => {}
+        _ => return crate::value::fail("<stream> has not been opened with popen"),
+    }
+    let Stream::Pipe(mut p) = std::mem::replace(st, Stream::Closed) else {
+        unreachable!()
+    };
+    drop(p.child.stdin.take());
+    drop(p.input.take());
+    match p.child.wait().map(|s| s.code().unwrap_or(-1)) {
+        Ok(0) => Ok(it.s.t),
+        Ok(n) => Ok(Value::Fixnum(n as i64)),
+        Err(_) => Ok(Value::Fixnum(-1)),
     }
 }

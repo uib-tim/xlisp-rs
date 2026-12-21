@@ -174,9 +174,15 @@ pub enum Unwind {
         id: i64,
         tag: Value,
     },
-    /// TOP-LEVEL or CLEAN-UP (C `xltoplevel`/`xlcleanup`): back to the REPL,
-    /// abandoning the files being loaded from the command line.
+    /// TOP-LEVEL (C `xltoplevel`): back to the top-level loop, abandoning
+    /// break loops and the files being loaded from the command line.
     TopLevel,
+    /// CLEAN-UP (C `xlcleanup`): leave the innermost break loop.
+    CleanUp,
+    /// CONTINUE (C `xlcontinue`): continue from the innermost break loop.
+    Continue,
+    /// C `xlbrklevel`: back to the innermost (break or top-level) loop, which reads the next form.
+    BrkLevel,
 }
 
 pub type LResult<T = Value> = Result<T, Unwind>;
@@ -241,6 +247,11 @@ impl Heap {
 
     pub fn len(&self) -> usize {
         self.objs.len()
+    }
+
+    /// Free slots (C `nfree`).
+    pub fn free_count(&self) -> usize {
+        self.free.len()
     }
 
     /// Free every object whose mark is false; returns the number of live objects.

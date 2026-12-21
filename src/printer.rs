@@ -175,6 +175,11 @@ impl Interp {
                     Stream::Stdout { .. } => "Stdout-Stream",
                     Stream::File(_) => "Input-Stream",
                     Stream::Unnamed(_) => "Unnamed-Stream",
+                    Stream::Pipe(p) => {
+                        let dir = if p.input.is_some() { "Input" } else { "Output" };
+                        let s = format!("#<Character-{dir}-Stream 3:\"{}\">", p.name);
+                        return out.extend_from_slice(s.as_bytes());
+                    }
                     // C FILETABLE format; ponytail: slot number is always 3 (C: filetab index + 1).
                     Stream::Disk(d) => {
                         let dir = match (d.read, d.write) {
@@ -472,4 +477,110 @@ mod tests {
             assert_eq!(fmt_flonum(f), s, "{f}");
         }
     }
+}
+
+// --- PPRINT (C xlpp.c) ---
+
+/// State of C `xpp`: remaining print level and length, output column
+/// (`pplevel`), indentation (`ppmargin`).
+struct Pp {
+    level: i64,
+    length: i64,
+    col: usize,
+    margin: usize,
+    out: Vec<u8>,
+}
+
+impl Interp {
+    /// C `xlprintl`: print with the remaining level of the pretty printer.
+    fn pp_print(&mut self, p: &mut Pp, v: Value) -> LResult<()> {
+        let pl = self.s.print_level;
+        let old = self.value(pl);
+        if p.level < 32767 {
+            self.set_value(pl, Value::Fixnum(p.level));
+        }
+        let r = self.print_to_vec(v, true);
+        self.set_value(pl, old);
+        let b = r?;
+        p.col += b.len();
+        p.out.extend(b);
+        Ok(())
+    }
+
+    fn pp_putc(p: &mut Pp, c: u8) {
+        p.out.push(c);
+        p.col += 1;
+    }
+
+    fn pp_terpri(p: &mut Pp) {
+        p.out.push(b'\n');
+        p.out.extend(std::iter::repeat_n(b' ', p.margin));
+        p.col = p.margin;
+    }
+
+    /// C `pp` and `pplist`: a list that doesn't fit in 40 columns goes one element per line.
+    fn pp(&mut self, p: &mut Pp, mut v: Value) -> LResult<()> {
+        if !self.is_cons(v) || self.print_to_vec(v, true)?.len() < 40 {
+            return self.pp_print(p, v);
+        }
+        if p.level == 0 {
+            Self::pp_putc(p, b'#');
+            return Ok(());
+        }
+        p.level -= 1;
+        let (n, mut llength) = (p.margin, p.length);
+        Self::pp_putc(p, b'(');
+        if !self.is_cons(self.car(v)) {
+            self.pp_print(p, self.car(v))?;
+            Self::pp_putc(p, b' ');
+            v = self.cdr(v);
+        }
+        p.margin = p.col;
+        while self.is_cons(v) {
+            if llength == 0 {
+                p.out.extend_from_slice(b"... )");
+                p.col += 5;
+                p.margin = n;
+                p.level += 1;
+                return Ok(());
+            }
+            llength -= 1;
+            self.pp(p, self.car(v))?;
+            v = self.cdr(v);
+            if self.is_cons(v) {
+                Self::pp_terpri(p);
+            }
+        }
+        if !v.is_nil() {
+            p.out.extend_from_slice(b" . ");
+            p.col += 3;
+            self.pp_print(p, v)?;
+        }
+        Self::pp_putc(p, b')');
+        p.margin = n;
+        p.level += 1;
+        Ok(())
+    }
+}
+
+/// C `xpp`: `(pprint expr [stream])`, returning no values.
+pub fn pprint(it: &mut Interp, args: &[Value]) -> LResult {
+    let mut a = crate::builtins::Args::new(args);
+    let v = a.next()?;
+    let s = crate::io::out_arg(it, &mut a)?;
+    let lim = |v: Value| match v {
+        Value::Fixnum(n) if (0..=32767).contains(&n) => n,
+        _ => 32767,
+    };
+    let mut p = Pp {
+        level: lim(it.value(it.s.print_level)),
+        length: lim(it.value(it.s.print_length)),
+        col: 0,
+        margin: 0,
+        out: Vec::new(),
+    };
+    it.pp(&mut p, v)?;
+    p.out.push(b'\n');
+    it.put(s, &p.out);
+    Ok(it.set_values(Vec::new()))
 }

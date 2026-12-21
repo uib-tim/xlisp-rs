@@ -14,16 +14,46 @@
 //! Run the tests with `XLISP_GC_STRESS=1` to collect at every safe point.
 
 use crate::interp::{Ctx, Interp};
-use crate::value::{Obj, Value, index};
+use crate::builtins::{Args, fixnum_arg, nargs};
+use crate::value::{LResult, Obj, Value, index};
 
 /// Collect after at least this many allocations.
 pub const MIN_THRESHOLD: usize = 100_000;
 
 impl Interp {
-    pub fn safe_point(&mut self) {
+    pub fn safe_point(&mut self) -> LResult<()> {
         if self.gc_stress || self.heap.allocated >= self.gc_threshold {
-            self.gc();
+            self.collect()?;
         }
+        Ok(())
+    }
+
+    /// C `gc`: collect, with the `*GC-FLAG*` message and the `*GC-HOOK*` call
+    /// `(hook nodes free)`. Only at a safe point (or from the GC function).
+    pub fn collect(&mut self) -> LResult<()> {
+        let flag = self.enter("*GC-FLAG*");
+        let verbose = !self.value(flag).is_nil();
+        if verbose {
+            let dbg = self.std_stream("*DEBUG-IO*");
+            self.put(dbg, format!("[ gc: total {}, ", self.heap.len()).as_bytes());
+        }
+        self.gc();
+        let free = self.heap.free_count() as i64;
+        let hook_sym = self.enter("*GC-HOOK*");
+        let hook = self.value(hook_sym);
+        if !matches!(hook, Value::Nil | Value::Unbound) {
+            let nodes = Value::Fixnum(self.heap.len() as i64);
+            self.scoped(|it| {
+                it.dyn_bind(hook_sym, Value::Nil);
+                it.stack.push(hook);
+                it.apply(hook, &[nodes, Value::Fixnum(free)])
+            })?;
+        }
+        if verbose {
+            let dbg = self.std_stream("*DEBUG-IO*");
+            self.put(dbg, format!("{free} free ]\n").as_bytes());
+        }
+        Ok(())
     }
 
     pub fn gc(&mut self) {
@@ -70,7 +100,55 @@ impl Interp {
         }
         let live = self.heap.sweep(&marks);
         self.gc_threshold = live.max(MIN_THRESHOLD);
+        self.gc_count += 1;
     }
+}
+
+/// C `xgc`.
+pub fn gc(it: &mut Interp, args: &[Value]) -> LResult {
+    nargs(args, 0)?;
+    it.collect()?;
+    Ok(Value::Nil)
+}
+
+/// C `xmem`: `(room [x])` prints memory statistics (C `stats`).
+/// Nodes are heap slots; there is one growable segment.
+pub fn room(it: &mut Interp, args: &[Value]) -> LResult {
+    if args.len() > 1 {
+        return crate::value::fail("too many arguments");
+    }
+    let nodes = it.heap.len();
+    let free = it.heap.free_count();
+    let total = nodes * std::mem::size_of::<Obj>();
+    let msg = format!(
+        "Nodes:       {nodes:7}  Free nodes:  {free:7}  Segments:  {:4}\n\
+         Allocate:    {:7}  Total:       {total:7}\n\
+         Collections: {:7}  Time (sec):   {:6}\n",
+        1, it.alloc_nodes, it.gc_count, 0
+    );
+    let out = it.std_stream("*STANDARD-OUTPUT*");
+    it.put(out, msg.as_bytes());
+    Ok(Value::Nil)
+}
+
+/// C `xexpand`: `(expand [n])`. The heap grows by itself; returns n as if added.
+pub fn expand(_: &mut Interp, args: &[Value]) -> LResult {
+    let mut a = Args::new(args);
+    let n = a.opt().map_or(Ok(1), fixnum_arg)?;
+    a.done()?;
+    Ok(Value::Fixnum(n.max(0)))
+}
+
+/// C `xalloc`: `(alloc n)` sets the allocation size (clipped to >= 1000), returns the old one.
+/// Only reported by ROOM: the heap grows by itself.
+pub fn alloc(it: &mut Interp, args: &[Value]) -> LResult {
+    let mut a = Args::new(args);
+    let n = fixnum_arg(a.next()?)?;
+    let _ = a.opt();
+    a.done()?;
+    let old = it.alloc_nodes;
+    it.alloc_nodes = n.max(1000);
+    Ok(Value::Fixnum(old))
 }
 
 #[cfg(test)]
