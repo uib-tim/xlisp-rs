@@ -90,6 +90,11 @@ impl Input {
         self.back.is_empty() && self.pos == self.line.len()
     }
 
+    /// Make `line` the next one read.
+    fn push_line(&mut self, line: Vec<u8>) {
+        (self.line, self.pos) = (line, 0);
+    }
+
     /// Drop the rest of the buffered line (C `osflush`).
     fn flush(&mut self) {
         self.back.clear();
@@ -401,7 +406,16 @@ impl Interp {
                 self.stdin.getc()
             }
             Some(Obj::Stream(Stream::Console)) => {
-                self.gfx.revert();
+                // In graphics mode a new line is typed in the window, if it is open.
+                if self.gfx.out
+                    && self.stdin.at_line_end()
+                    && let Some(line) = self.gfx.read_line()
+                {
+                    self.stdin.push_line(line);
+                }
+                if self.stdin.at_line_end() {
+                    self.gfx.revert();
+                }
                 let _ = io::stdout().flush();
                 let fresh = self.stdin.at_line_end();
                 let c = self.stdin.getc();
@@ -439,6 +453,7 @@ impl Interp {
     /// C `xlflush`: discard pending console input after an error.
     pub fn flush_input(&mut self) {
         self.gfx.flush();
+        self.gfx.drain_keys();
         self.stdin.flush();
     }
 
@@ -1239,16 +1254,22 @@ pub fn system(it: &mut Interp, args: &[Value]) -> LResult {
     }
 }
 
-/// C `xgetkey`: `(get-key)`, the code of one key read from the terminal
-/// (os.rs); with stdin redirected, the next byte of it (-1 at end).
+/// C `xgetkey`: `(get-key)`, the code of one key pressed in the terminal
+/// (os.rs) or in the graphics window; with stdin redirected and no window,
+/// the next byte of stdin (-1 at end).
 pub fn get_key(it: &mut Interp, args: &[Value]) -> LResult {
     Args::new(args).done()?;
     it.gfx.flush();
     let _ = io::stdout().flush();
-    Ok(Value::Fixnum(if it.stdin_tty {
-        crate::os::get_key()
+    let g = &mut it.gfx;
+    let k = if it.stdin_tty {
+        crate::os::get_key(&mut || g.key(false))
     } else {
-        it.stdin.getc().map_or(-1, i64::from)
+        g.key(true)
+    };
+    Ok(Value::Fixnum(match k {
+        Some(k) => k,
+        None => it.stdin.getc().map_or(-1, i64::from),
     }))
 }
 
