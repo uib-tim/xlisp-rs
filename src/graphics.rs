@@ -7,12 +7,12 @@
 //! console input (READ-LINE...), as in the Qt build where the window is the console.
 //!
 //! As in C, the window is refreshed (a copy of the buffer is sent to the main
-//! thread) only on MODE, on keyboard input and at an error, not after every
-//! primitive. In graphics mode console output is drawn in the window.
+//! thread) on MODE, on keyboard input and at an error, not after every
+//! primitive; also, unlike C, at most 25 times a second while drawing (`tick`). In graphics mode console output is drawn in the window.
 
 use std::io::Write;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::builtins::{Args, fixnum_arg};
 use crate::interp::Interp;
@@ -36,6 +36,9 @@ pub struct Graphics {
     pub keys: Option<Receiver<i64>>,
     /// The window is open (a frame was sent and it was not closed since).
     open: bool,
+    /// Drawn since the last frame was sent, and when that was.
+    pub dirty: bool,
+    shown: Instant,
     /// C `gModeOut`: console output goes to the window.
     pub out: bool,
     /// C `gModeInit`: the window has been opened.
@@ -64,6 +67,8 @@ impl Default for Graphics {
             tx: None,
             keys: None,
             open: false,
+            dirty: false,
+            shown: Instant::now(),
             out: false,
             init: false,
             w: 0,
@@ -91,8 +96,18 @@ impl Graphics {
 
     /// C `update`: show the buffer.
     fn update(&mut self) {
+        (self.dirty, self.shown) = (false, Instant::now());
         if let Some(tx) = &self.tx {
             self.open |= tx.send((self.buf.clone(), self.w, self.h)).is_ok();
+        }
+    }
+
+    /// Called at every safe point while `dirty`: show the drawing at most
+    /// 25 times a second, so a program that never reads input is animated.
+    pub fn tick(&mut self) {
+        if self.shown.elapsed() >= Duration::from_millis(40) {
+            self.flush_text();
+            self.update();
         }
     }
 
@@ -169,6 +184,7 @@ impl Graphics {
         }
         self.flush_text();
         self.out = true;
+        self.dirty = true;
     }
 
     /// C `xrevertToText`: refresh the window, console output back to the terminal.
@@ -337,6 +353,7 @@ impl Graphics {
 
     /// C `pushgcbuf`: console output in graphics mode.
     pub fn putc(&mut self, c: u8) {
+        self.dirty = true;
         match c {
             8 => {
                 self.flush_text();
@@ -463,6 +480,7 @@ pub fn cls(it: &mut Interp, args: &[Value]) -> LResult {
     if g.init {
         g.buf.fill(g.bg);
         g.text.clear();
+        g.dirty = true;
     }
     Ok(Value::Nil)
 }
