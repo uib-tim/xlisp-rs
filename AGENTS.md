@@ -17,7 +17,7 @@ and passes the original regression tests in `req/lsp/verify/`.
 | `xlisp_euler/` | Project Euler solutions; exercise bignums, packages, `require` | Secondary acceptance / perf tests. |
 | `doc/XLISPPLUS3.pdf` | User manual (language reference) | Source of truth for documented behaviour. |
 | `doc/Obsolete/xlispins.doc` | Internals description of the C interpreter | Read before designing eval/GC. |
-| `src/` | Rust code (to be created) | Where all new work goes. |
+| `src/` | Rust code | Where all new work goes. |
 
 When C source and manual disagree, follow the C source (it is what the Lisp files and tests were run against) and add a comment.
 
@@ -56,6 +56,7 @@ Skip entirely: DOS/OS2/Amiga/BeOS stuff files, `gccasm.s`, makefiles, Borland/Wi
 - **Recursion depth**: `eval::MAX_DEPTH` (120 000 nested EVALs, like C `EDEPTH` on 64-bit Unix) raises "evaluation stack overflow" instead of overflowing the Rust stack. The interpreter runs on a thread with `eval::STACK_SIZE` (1 GiB, reserved, not committed); tests that evaluate must use it too.
 - **Compile options**: implement the feature set enabled by default in `xlisp.h` for OS X/Linux (PACKAGES, MULVALS, BIGNUMS, COMPLX, LEXBIND, KEYARG, HASHFCNS, SETS, REDUCE, etc.). No Cargo feature flags for them; they are always on.
 - **Case**: reader upcases symbols by default (`READTABLECASE`); printer output must match the C version byte for byte where tests check it.
+- **Characters**: one byte each, ISO Latin-1 (C `ASCII8`+`ANSI8`; case tables in `reader.rs`). Text from or to the terminal, `LOAD` files and OS strings (file names, command line) is UTF-8, converted only at that boundary with `io::latin1`/`io::utf8`. OPEN files keep Latin-1 bytes, as in C.
 - **Text files**: ignore `\r` when reading (files may be CRLF). Path search uses the `XLPATH` environment variable, like the C version.
 - **Platform code** lives only in `os.rs` behind `cfg`. No `unsafe` outside it, and only if unavoidable.
 - **Dependencies**: std first. Acceptable: `num-bigint`/`num-rational`/`num-complex` for numerics, `rustyline` for line editing, `minifb` for the graphics window. Anything else needs a reason in the PR.

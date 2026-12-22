@@ -112,7 +112,10 @@ fn run(frames: std::sync::mpsc::Sender<graphics::Frame>) -> i32 {
         Some(img) => it.install_image(img).is_ok(),
         None => false,
     };
-    let line: Vec<Value> = args.iter().map(|a| it.make_string(a.as_bytes())).collect();
+    let line: Vec<Value> = args
+        .iter()
+        .map(|a| it.make_string(&io::latin1(a.as_bytes())))
+        .collect();
     let line = it.list(&line);
     let cl = it.enter("*COMMAND-LINE*");
     it.set_value(cl, line);
@@ -136,7 +139,7 @@ fn run(frames: std::sync::mpsc::Sender<graphics::Frame>) -> i32 {
                 if ok {
                     Ok(Value::Nil)
                 } else {
-                    let name = it.make_string(f.as_bytes());
+                    let name = it.make_string(&io::latin1(f.as_bytes()));
                     value::error("can't load file", name)
                 }
             });

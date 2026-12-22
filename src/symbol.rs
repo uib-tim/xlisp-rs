@@ -1,7 +1,7 @@
 //! Symbols and packages (C: xlsym.c).
 
 use crate::interp::Interp;
-use crate::value::{Obj, Package, Symbol, Value};
+use crate::value::{LResult, Obj, Package, Symbol, Value};
 
 /// Result of a symbol lookup (C `SYM_*`).
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -137,14 +137,28 @@ impl Interp {
         p.shadowing.retain(|&s| s != sym);
     }
 
-    /// C `xlunintern`. ponytail: no shadowing-conflict check (check_unintern_conflicts).
-    pub fn unintern(&mut self, sym: Value, pack: Value) -> bool {
-        match self.find_symbol(self.symbol_name(sym), pack) {
+    /// C `xlunintern`, with `check_unintern_conflicts`: removing a shadowing
+    /// symbol must not expose two used packages' externals of that name.
+    pub fn unintern(&mut self, sym: Value, pack: Value) -> LResult<bool> {
+        let name = self.symbol_name(sym);
+        match self.find_symbol(name, pack) {
             Found::Internal(s) | Found::External(s) if s == sym => {
+                let p = self.package(pack).unwrap();
+                if p.shadowing.iter().any(|&s| self.symbol_name(s) == name) {
+                    let found: Vec<Value> = (p.uses.iter())
+                        .filter_map(|&u| self.package(u).unwrap().external.get(name).copied())
+                        .collect();
+                    // C compares later finds with the shadowing symbol (it sets fsym2,
+                    // meaning fsym1), so the same symbol from two packages "conflicts";
+                    // compare the finds with each other instead.
+                    if found.windows(2).any(|w| w[0] != w[1]) {
+                        return crate::value::fail("name conflict");
+                    }
+                }
                 self.remove_symbol(sym, pack);
-                true
+                Ok(true)
             }
-            _ => false,
+            _ => Ok(false),
         }
     }
 

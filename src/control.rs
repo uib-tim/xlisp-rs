@@ -790,8 +790,10 @@ pub fn nth_value(it: &mut Interp, mut args: Value) -> LResult {
 
 /// C `xerrset`: `(errset expr [print-flag])` returns `(value)`, or NIL after an error.
 /// As in C, errors are only caught when `*BREAKENABLE*` is NIL; otherwise they
-/// go to the break loop. ponytail: the flag is checked after unwinding, not
-/// when the error is signalled (differs only if the body rebinds *BREAKENABLE*).
+/// go to the break loop when signalled (`Interp::signal`), and leave it as
+/// another exit. ponytail: an error is signalled again by each enclosing EVAL,
+/// so if the body binds *BREAKENABLE* to NIL around it, the break loop can
+/// still start once the binding is gone (C jumps straight to ERRSET).
 pub fn errset(it: &mut Interp, mut args: Value) -> LResult {
     let expr = arg(it, &mut args)?;
     let flag = if more(it, args) {
@@ -802,7 +804,7 @@ pub fn errset(it: &mut Interp, mut args: Value) -> LResult {
     last(it, args)?;
     match it.scoped(|it| it.eval(expr)) {
         Ok(v) => Ok(it.cons(v, Value::Nil)),
-        Err(e @ Unwind::Error { .. }) if it.value(it.s.breakenable).is_nil() => {
+        Err(e @ Unwind::Error { .. }) => {
             if !flag.is_nil() {
                 it.print_error(&e);
             }

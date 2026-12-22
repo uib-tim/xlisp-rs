@@ -1,10 +1,9 @@
 //! String and character built-ins (C: xlstr.c, CONCATENATE/SUBSEQ from xlseq.c).
-//!
-//! ponytail: case tests and conversions are ASCII only; the C Linux/macOS
-//! builds used ISO Latin-1 tables (ASCII8 + ANSI8) for codes 192..=255.
+//! Characters are ISO Latin-1, as in the C Linux/macOS builds (reader.rs).
 
 use super::{Args, bad, bool_val, char_arg, fixnum_arg, one};
 use crate::interp::Interp;
+use crate::reader::{is_lower, is_upper, to_lower, to_upper};
 use crate::value::{LResult, Obj, Value, error, fail};
 
 /// C `xlgastrorsym`: the bytes of a string, or of a symbol's name.
@@ -146,8 +145,8 @@ fn str_compare(it: &mut Interp, args: &[Value], op: u8, icase: bool) -> LResult 
     while i1 < e1 && i2 < e2 {
         let (mut c1, mut c2) = (s1[i1], s2[i2]);
         if icase {
-            c1 = c1.to_ascii_lowercase();
-            c2 = c2.to_ascii_lowercase();
+            c1 = to_lower(c1);
+            c2 = to_lower(c2);
         }
         if c1 != c2 {
             let ok = match op {
@@ -199,17 +198,17 @@ pub fn convert_case(s: &mut [u8], fcn: u8) {
     let mut lastspace = true;
     for c in s {
         match fcn {
-            b'U' => c.make_ascii_uppercase(),
-            b'D' => c.make_ascii_lowercase(),
+            b'U' => *c = to_upper(*c),
+            b'D' => *c = to_lower(*c),
             _ => {
-                if lastspace && c.is_ascii_lowercase() {
-                    c.make_ascii_uppercase();
-                } else if !lastspace && c.is_ascii_uppercase() {
-                    c.make_ascii_lowercase();
+                if lastspace {
+                    *c = to_upper(*c);
+                } else {
+                    *c = to_lower(*c);
                 }
                 if fcn == b'C' {
-                    lastspace = !c.is_ascii_alphabetic();
-                } else if c.is_ascii_uppercase() {
+                    lastspace = !is_lower(*c) && !is_upper(*c);
+                } else if is_upper(*c) {
                     lastspace = false;
                 }
             }
@@ -311,11 +310,11 @@ pub fn code_char(_: &mut Interp, args: &[Value]) -> LResult {
 }
 
 pub fn char_upcase(_: &mut Interp, args: &[Value]) -> LResult {
-    Ok(Value::Char(char1(args)?.to_ascii_uppercase()))
+    Ok(Value::Char(to_upper(char1(args)?)))
 }
 
 pub fn char_downcase(_: &mut Interp, args: &[Value]) -> LResult {
-    Ok(Value::Char(char1(args)?.to_ascii_lowercase()))
+    Ok(Value::Char(to_lower(char1(args)?)))
 }
 
 fn char_pred(it: &Interp, args: &[Value], f: fn(&u8) -> bool) -> LResult {
@@ -323,23 +322,25 @@ fn char_pred(it: &Interp, args: &[Value], f: fn(&u8) -> bool) -> LResult {
 }
 
 pub fn upper_case_p(it: &mut Interp, args: &[Value]) -> LResult {
-    char_pred(it, args, u8::is_ascii_uppercase)
+    char_pred(it, args, |&c| is_upper(c))
 }
 
 pub fn lower_case_p(it: &mut Interp, args: &[Value]) -> LResult {
-    char_pred(it, args, u8::is_ascii_lowercase)
+    char_pred(it, args, |&c| is_lower(c))
 }
 
 pub fn both_case_p(it: &mut Interp, args: &[Value]) -> LResult {
-    char_pred(it, args, u8::is_ascii_alphabetic)
+    char_pred(it, args, |&c| is_upper(c) || is_lower(c))
 }
 
 pub fn alpha_char_p(it: &mut Interp, args: &[Value]) -> LResult {
-    char_pred(it, args, u8::is_ascii_alphabetic)
+    char_pred(it, args, |&c| is_upper(c) || is_lower(c))
 }
 
 pub fn alphanumericp(it: &mut Interp, args: &[Value]) -> LResult {
-    char_pred(it, args, u8::is_ascii_alphanumeric)
+    char_pred(it, args, |&c| {
+        is_upper(c) || is_lower(c) || c.is_ascii_digit()
+    })
 }
 
 fn radix_arg(a: &mut Args) -> LResult<u32> {
@@ -381,7 +382,7 @@ fn chr_compare(it: &Interp, args: &[Value], op: u8, icase: bool) -> LResult {
         return Err(super::too_few());
     }
     let mut prev = char_arg(args[0])?;
-    let lower = |c: u8| if icase { c.to_ascii_lowercase() } else { c };
+    let lower = |c: u8| if icase { to_lower(c) } else { c };
     prev = lower(prev);
     for &a in &args[1..] {
         let c = lower(char_arg(a)?);
