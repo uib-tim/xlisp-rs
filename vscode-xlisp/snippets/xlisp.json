@@ -1,0 +1,67 @@
+{
+  "defun": {
+    "prefix": "defun",
+    "body": ["(defun ${1:name} (${2:parameters})", "  \"${3:What $1 does.}\"", "  $0)"],
+    "description": "Define a function"
+  },
+  "defmacro": {
+    "prefix": "defmacro",
+    "body": ["(defmacro ${1:name} (${2:parameters})", "  \"${3:What $1 does.}\"", "  $0)"],
+    "description": "Define a macro"
+  },
+  "defvar": {
+    "prefix": "defvar",
+    "body": ["(defvar *${1:name}* ${2:value}", "  \"${3:What *$1* holds.}\")"],
+    "description": "Define a global variable (not reset if already defined)"
+  },
+  "defparameter": {
+    "prefix": "defparameter",
+    "body": ["(defparameter *${1:name}* ${2:value}", "  \"${3:What *$1* holds.}\")"],
+    "description": "Define a global variable"
+  },
+  "defconstant": {
+    "prefix": "defconstant",
+    "body": ["(defconstant ${1:name} ${2:value}", "  \"${3:What $1 is.}\")"],
+    "description": "Define a constant"
+  },
+  "if": {
+    "prefix": "if",
+    "body": ["(if ${1:test}", "    ${2:then}", "    ${3:else})"],
+    "description": "if test then else"
+  },
+  "cond": {
+    "prefix": "cond",
+    "body": ["(cond (${1:test} ${2:result})", "      (t ${3:otherwise}))"],
+    "description": "cond with a default clause"
+  },
+  "let": {
+    "prefix": "let",
+    "body": ["(let ((${1:variable} ${2:value}))", "  $0)"],
+    "description": "Local variables"
+  },
+  "let*": {
+    "prefix": "let*",
+    "body": ["(let* ((${1:variable} ${2:value}))", "  $0)"],
+    "description": "Local variables, each one seeing the previous ones"
+  },
+  "lambda": {
+    "prefix": "lambda",
+    "body": ["#'(lambda (${1:x}) ${0:body})"],
+    "description": "Anonymous function, as an argument of mapcar, apply..."
+  },
+  "dolist": {
+    "prefix": "dolist",
+    "body": ["(dolist (${1:element} ${2:list})", "  $0)"],
+    "description": "Loop over the elements of a list"
+  },
+  "dotimes": {
+    "prefix": "dotimes",
+    "body": ["(dotimes (${1:i} ${2:count})", "  $0)"],
+    "description": "Loop i from 0 to count - 1"
+  },
+  "setf": {
+    "prefix": "setf",
+    "body": ["(setf ${1:place} ${2:value})"],
+    "description": "Assign a place"
+  }
+}
