@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, IsTerminal, Read, Seek, SeekFrom, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::interp::Interp;
@@ -325,9 +325,17 @@ fn needs_extension(name: &str) -> bool {
     true
 }
 
-/// C `ospopen`: search `XLPATH`, then the current directory, then the embedded files.
-fn open_lisp_file(name: &str) -> Option<Input> {
-    let open = |p: &Path| File::open(p).ok().map(|f| Input::new(BufReader::new(f)));
+/// C `ospopen`: search `XLPATH`, then the current directory, then (not in C)
+/// the directory of the file being loaded, then the embedded files.
+/// Returns the input and the directory of the file found (None if embedded).
+fn open_lisp_file(name: &str, load_dir: Option<&Path>) -> Option<(Input, Option<PathBuf>)> {
+    let open = |p: &Path| {
+        let f = File::open(p).ok()?;
+        Some((
+            Input::new(BufReader::new(f)),
+            p.parent().map(Path::to_path_buf),
+        ))
+    };
     let explicit = name.contains('/') || name.contains(std::path::MAIN_SEPARATOR);
     if !explicit && let Some(path) = std::env::var_os("XLPATH") {
         for dir in std::env::split_paths(&path) {
@@ -336,10 +344,12 @@ fn open_lisp_file(name: &str) -> Option<Input> {
             }
         }
     }
-    open(Path::new(name)).or_else(|| {
-        let (_, bytes) = EMBEDDED.iter().find(|(n, _)| *n == name)?;
-        Some(Input::new(*bytes))
-    })
+    open(Path::new(name))
+        .or_else(|| open(&load_dir?.join(name)))
+        .or_else(|| {
+            let (_, bytes) = EMBEDDED.iter().find(|(n, _)| *n == name)?;
+            Some((Input::new(*bytes), None))
+        })
 }
 
 impl Interp {
@@ -559,9 +569,10 @@ impl Interp {
         } else {
             name.to_string()
         };
-        let Some(inp) = open_lisp_file(&name) else {
+        let Some((inp, dir)) = open_lisp_file(&name, self.load_dir.as_deref()) else {
             return Ok(false);
         };
+        let old_dir = std::mem::replace(&mut self.load_dir, dir);
         if verbose {
             let dbg = self.std_stream("*DEBUG-IO*");
             self.put(dbg, &latin1(format!("; loading \"{name}\"\n").as_bytes()));
@@ -584,6 +595,7 @@ impl Interp {
             Ok(Value::Nil)
         });
         self.set_value(pkg, old_pack);
+        self.load_dir = old_dir;
         if let Some(Obj::Stream(st)) = self.heap.get_mut(strm) {
             *st = Stream::Closed;
         }

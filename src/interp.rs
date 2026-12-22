@@ -147,6 +147,8 @@ pub struct Interp {
     pub read_pw: bool,
     /// The graphics window (graphics.rs).
     pub gfx: crate::graphics::Graphics,
+    /// Directory of the file being LOADed, searched for nested LOADs (not in C).
+    pub load_dir: Option<std::path::PathBuf>,
     /// C `gccalls`, and `anodes` (only reported by ROOM).
     pub gc_count: i64,
     pub alloc_nodes: i64,
@@ -194,6 +196,7 @@ impl Interp {
             trace_indent: 0,
             read_pw: false,
             gfx: Default::default(),
+            load_dir: None,
             debug_level: 0,
             pending_image: None,
             transcript: None,

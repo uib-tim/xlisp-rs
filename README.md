@@ -43,7 +43,7 @@ cargo build --release
 ./target/release/xlisp file.lsp   # load a file
 ```
 
-The Lisp runtime files are built into the binary. To use your own copies, set `XLPATH` to their folder (for example `req/lsp`).
+The Lisp runtime files are built into the binary. To use your own copies, set `XLPATH` to their folder (for example `req/lsp`). `LOAD` searches `XLPATH`, then the current folder, then the folder of the file being loaded (this last one is not in the C version), so a program can load its own files with relative paths from any folder.
 
 ## Usage
 
