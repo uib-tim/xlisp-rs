@@ -1239,6 +1239,19 @@ pub fn system(it: &mut Interp, args: &[Value]) -> LResult {
     }
 }
 
+/// C `xgetkey`: `(get-key)`, the code of one key read from the terminal
+/// (os.rs); with stdin redirected, the next byte of it (-1 at end).
+pub fn get_key(it: &mut Interp, args: &[Value]) -> LResult {
+    Args::new(args).done()?;
+    it.gfx.flush();
+    let _ = io::stdout().flush();
+    Ok(Value::Fixnum(if it.stdin_tty {
+        crate::os::get_key()
+    } else {
+        it.stdin.getc().map_or(-1, i64::from)
+    }))
+}
+
 /// C `xtranscript`: `(dribble [file])` closes the current transcript and opens
 /// a new one; T when a transcript is open.
 pub fn dribble(it: &mut Interp, args: &[Value]) -> LResult {
