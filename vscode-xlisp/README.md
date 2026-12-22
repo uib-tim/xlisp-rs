@@ -7,7 +7,8 @@ Support for [XLISP-PLUS](https://github.com/uib-tim/xlisp-rs) `.lsp` files:
 - **Run File** (`Ctrl+Shift+Enter`, `Cmd+Shift+Enter` on macOS, or the ▶ button): starts `xlisp` with the file in a terminal, in the file's folder, so `LOAD` and `OPEN` find files with relative paths. The REPL stays open afterwards.
 - **Send to REPL** (`Ctrl+Enter`, `Cmd+Enter` on macOS): sends the selection, or the top-level form under the cursor, to the REPL. Starts the REPL if there is none.
 - **XLISP: Start REPL** in the command palette.
-- **Completion and hover help** for every function and variable in the XLISP-PLUS glossary.
+- **Completion and hover help** for the file's own `defun`s and `defmacro`s (with their parameters and documentation string) and for every function and variable in the XLISP-PLUS glossary.
+- **Parameter hints** while writing a call: the signature, with the argument being written highlighted, e.g. `(format <stream> <fmt> [<arg>...])`.
 - **Lint** when a file is opened or saved, with `xlisp --lint`: unbalanced parentheses and other read errors, undefined functions and variables (with the library file to load, such as `common.lsp`), Lisp functions called with a wrong number of arguments, and forms not allowed in an assignment.
 
 The graphics window (`MODE`, `DRAW`...) opens on its own.
@@ -36,8 +37,8 @@ The `xlisp` interpreter (a version with `--lint` for linting), from [xlisp-rs](h
 
 ```sh
 npm test           # checks the form scanner and the glossary parser
-npm run package    # makes xlisp-0.3.0.vsix (copies glos.txt and LICENSE from the repository)
-code --install-extension xlisp-0.3.0.vsix
+npm run package    # makes xlisp-0.4.0.vsix (copies glos.txt and LICENSE from the repository)
+code --install-extension xlisp-0.4.0.vsix
 ```
 
 To try it without packaging, open this folder in VS Code and press `F5`.
