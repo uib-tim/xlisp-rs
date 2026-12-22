@@ -52,10 +52,10 @@ pub enum Obj {
     /// A slot released by the GC.
     Free,
     Cons(Value, Value),
-    Symbol(Symbol),
+    Symbol(Box<Symbol>),
     Str(Vec<u8>),
     Vector(Vec<Value>),
-    Package(Package),
+    Package(Box<Package>),
     /// Built-in function, index into `builtins::TABLE`.
     Subr(u16),
     Closure(Box<Closure>),
@@ -63,7 +63,7 @@ pub enum Obj {
     /// Always outside the fixnum range (see number.rs).
     Bignum(num_bigint::BigInt),
     /// Reduced, denominator > 1.
-    Ratio(num_rational::BigRational),
+    Ratio(Box<num_rational::BigRational>),
     /// Real and imaginary parts: both rational or both flonums.
     Complex(Value, Value),
     /// C `STRUCT`: element 0 is the type symbol. Hash tables are
@@ -72,6 +72,9 @@ pub enum Obj {
     /// C `OBJECT`: element 0 is the class, then the instance variables (object.rs).
     Object(Vec<Value>),
 }
+
+// Most objects are conses: keep every variant small (box the big ones).
+const _: () = assert!(std::mem::size_of::<Obj>() <= 40);
 
 pub struct Symbol {
     pub name: Vec<u8>,

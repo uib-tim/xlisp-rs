@@ -158,7 +158,9 @@ pub static INTERRUPT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicB
 
 /// True once after Ctrl+C was pressed.
 pub fn take_interrupt() -> bool {
-    INTERRUPT.swap(false, std::sync::atomic::Ordering::Relaxed)
+    // A plain load first: this runs at every EVAL.
+    INTERRUPT.load(std::sync::atomic::Ordering::Relaxed)
+        && INTERRUPT.swap(false, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// Ctrl+C sets `INTERRUPT` instead of ending the program (C `onintr`).

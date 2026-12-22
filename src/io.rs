@@ -176,7 +176,7 @@ pub enum Stream {
         col: usize,
     },
     /// Input file (LOAD), possibly an embedded runtime file.
-    File(Input),
+    File(Box<Input>),
     /// C `USTREAM`: string stream, read at the front and written at the back.
     Unnamed(VecDeque<u8>),
     /// File opened with OPEN.
@@ -608,7 +608,7 @@ impl Interp {
         }
         let pkg = self.s.package;
         let old_pack = self.value(pkg);
-        let strm = self.heap.alloc(Obj::Stream(Stream::File(inp)));
+        let strm = self.heap.alloc(Obj::Stream(Stream::File(Box::new(inp))));
         let old_pos = std::mem::replace(&mut self.load_pos, file.map(|f| (strm, f)));
         let r = self.scoped(|it| {
             it.stack.extend([old_pack, strm]);

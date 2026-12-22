@@ -246,7 +246,7 @@ impl R<'_> {
                 let [value, function, plist, package] =
                     [self.val()?, self.val()?, self.val()?, self.val()?];
                 let flags = self.u8()?;
-                Obj::Symbol(Symbol {
+                Obj::Symbol(Box::new(Symbol {
                     name,
                     value,
                     function,
@@ -254,7 +254,7 @@ impl R<'_> {
                     package,
                     special: flags & 1 != 0,
                     constant: flags & 2 != 0,
-                })
+                }))
             }
             3 => Obj::Str(self.bytes()?),
             4 => Obj::Vector(self.vals()?),
@@ -262,14 +262,14 @@ impl R<'_> {
                 let names = (0..self.len()?)
                     .map(|_| self.bytes())
                     .collect::<io::Result<_>>()?;
-                Obj::Package(Package {
+                Obj::Package(Box::new(Package {
                     names,
                     internal: self.table()?,
                     external: self.table()?,
                     uses: self.vals()?,
                     used_by: self.vals()?,
                     shadowing: self.vals()?,
-                })
+                }))
             }
             6 => {
                 let id = self.u64()?;
@@ -305,7 +305,10 @@ impl R<'_> {
                 _ => Stream::Closed,
             }),
             9 => Obj::Bignum(self.big()?),
-            10 => Obj::Ratio(num_rational::BigRational::new_raw(self.big()?, self.big()?)),
+            10 => Obj::Ratio(Box::new(num_rational::BigRational::new_raw(
+                self.big()?,
+                self.big()?,
+            ))),
             11 => Obj::Complex(self.val()?, self.val()?),
             12 => Obj::Struct(self.vals()?),
             13 => Obj::Object(self.vals()?),

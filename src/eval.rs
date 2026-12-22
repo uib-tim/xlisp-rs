@@ -48,9 +48,9 @@ impl Interp {
     /// Evaluate each form of a (rooted) list, returning the last value (PROGN).
     pub fn eval_body(&mut self, mut body: Value) -> LResult {
         let mut val = Value::Nil;
-        while self.is_cons(body) {
-            val = self.eval(self.car(body))?;
-            body = self.cdr(body);
+        while let Some((form, rest)) = self.pair(body) {
+            val = self.eval(form)?;
+            body = rest;
         }
         Ok(val)
     }
@@ -277,10 +277,10 @@ impl Interp {
     /// Evaluate arguments, leaving them on the stack (rooted) and returning a copy.
     fn eval_args(&mut self, mut args: Value) -> LResult<Vec<Value>> {
         let base = self.stack.len();
-        while self.is_cons(args) {
-            let v = self.eval(self.car(args))?;
+        while let Some((form, rest)) = self.pair(args) {
+            let v = self.eval(form)?;
             self.stack.push(v);
-            args = self.cdr(args);
+            args = rest;
         }
         Ok(self.stack[base..].to_vec())
     }
@@ -608,16 +608,14 @@ impl Interp {
 
     /// Find the `(sym . value)` cell of a lexical binding in `env`.
     fn lookup(&self, sym: Value, mut env: Value) -> Option<Value> {
-        while self.is_cons(env) {
-            let mut frame = self.car(env);
-            while self.is_cons(frame) {
-                let b = self.car(frame);
-                if self.is_cons(b) && self.car(b) == sym {
+        while let Some((mut frame, next)) = self.pair(env) {
+            while let Some((b, rest)) = self.pair(frame) {
+                if self.pair(b).is_some_and(|(s, _)| s == sym) {
                     return Some(b);
                 }
-                frame = self.cdr(frame);
+                frame = rest;
             }
-            env = self.cdr(env);
+            env = next;
         }
         None
     }
@@ -626,22 +624,23 @@ impl Interp {
     /// variable when a method's `(object . class)` frame comes first.
     pub fn lookup_var(&self, sym: Value) -> Option<Slot> {
         let mut env = self.env;
-        while self.is_cons(env) {
-            let mut frame = self.car(env);
-            if self.is_cons(frame) && self.is_object(self.car(frame)) {
-                if let Some(slot) = self.object_slot(frame, sym) {
-                    return Some(slot);
-                }
-            } else {
-                while self.is_cons(frame) {
-                    let b = self.car(frame);
-                    if self.is_cons(b) && self.car(b) == sym {
-                        return Some(Slot::Cell(b));
+        while let Some((mut frame, next)) = self.pair(env) {
+            match self.pair(frame) {
+                Some((first, _)) if self.is_object(first) => {
+                    if let Some(slot) = self.object_slot(frame, sym) {
+                        return Some(slot);
                     }
-                    frame = self.cdr(frame);
+                }
+                _ => {
+                    while let Some((b, rest)) = self.pair(frame) {
+                        if self.pair(b).is_some_and(|(s, _)| s == sym) {
+                            return Some(Slot::Cell(b));
+                        }
+                        frame = rest;
+                    }
                 }
             }
-            env = self.cdr(env);
+            env = next;
         }
         None
     }
