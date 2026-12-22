@@ -255,7 +255,7 @@ impl Disk {
 }
 
 /// Runtime Lisp files shipped inside the binary; used when not found on disk.
-static EMBEDDED: &[(&str, &[u8])] = &[
+pub(crate) static EMBEDDED: &[(&str, &[u8])] = &[
     ("ackerman.lsp", include_bytes!("../req/lsp/ackerman.lsp")),
     ("akalah.lsp", include_bytes!("../req/lsp/akalah.lsp")),
     ("akavect.lsp", include_bytes!("../req/lsp/akavect.lsp")),
