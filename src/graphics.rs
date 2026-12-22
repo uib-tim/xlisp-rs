@@ -149,13 +149,7 @@ impl Graphics {
                 }
                 8 | 127 if line.pop().is_some() => {
                     self.putc(8);
-                    let (cw, ch) = self.metrics();
-                    let (x, y) = (self.x, self.y - ch + 2);
-                    for py in y..y + ch {
-                        for px in x..x + cw {
-                            self.plot(px, py, self.bg);
-                        }
-                    }
+                    self.write_text(b" ");
                 }
                 c @ 32..=255 if c != 127 => {
                     line.push(c as u8);
@@ -311,11 +305,21 @@ impl Graphics {
         }
     }
 
-    /// C `write_text` at the pen (baseline) in the pen colour.
+    /// C `write_text` at the pen (baseline) in the pen colour, on the
+    /// background colour as in the Windows build (Qt draws no background), so
+    /// printing spaces erases text.
     fn write_text(&mut self, s: &[u8]) {
-        let (cw, _) = self.metrics();
+        let (cw, ch) = self.metrics();
         let k = self.scale;
         for (i, &c) in s.iter().enumerate() {
+            if !self.xor {
+                let left = self.x + i as i64 * cw;
+                for py in self.y - 8 * k..self.y - 8 * k + ch {
+                    for px in left..left + cw {
+                        self.plot(px, py, self.bg);
+                    }
+                }
+            }
             let glyph = match c {
                 32..=126 => FONT[c as usize - 32],
                 _ => [0x7e; 8], // ponytail: a box for characters outside ASCII
