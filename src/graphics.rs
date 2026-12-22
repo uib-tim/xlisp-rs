@@ -75,7 +75,7 @@ impl Default for Graphics {
             h: 0,
             buf: Vec::new(),
             x: 0,
-            y: 10,
+            y: 15,
             fg: 0xffffff,
             xor: false,
             bg: 0,
@@ -91,7 +91,8 @@ impl Default for Graphics {
 impl Graphics {
     /// C `get_metrics`: character cell width and line height.
     fn metrics(&self) -> (i64, i64) {
-        (8 * self.scale, 10 * self.scale)
+        // Qt Courier 10 (Grapher.cpp) on Linux: 8 x 15, so 640x375 is 80x25.
+        (8 * self.scale, 15 * self.scale)
     }
 
     /// C `update`: show the buffer.
@@ -314,7 +315,7 @@ impl Graphics {
         for (i, &c) in s.iter().enumerate() {
             if !self.xor {
                 let left = self.x + i as i64 * cw;
-                for py in self.y - 8 * k..self.y - 8 * k + ch {
+                for py in self.y - 11 * k..self.y - 11 * k + ch {
                     for px in left..left + cw {
                         self.plot(px, py, self.bg);
                     }
@@ -767,6 +768,6 @@ mod tests {
             g.putc(c);
         }
         assert!(g.buf[43 * 320 + 200..51 * 320].contains(&0xffffff));
-        assert_eq!((g.x, g.y), (0, 60));
+        assert_eq!((g.x, g.y), (0, 65));
     }
 }
