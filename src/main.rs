@@ -25,11 +25,12 @@ use value::{LResult, Unwind, Value};
 fn main() {
     // The graphics window must live on the main thread (macOS).
     let (tx, rx) = std::sync::mpsc::channel();
+    let (ktx, krx) = std::sync::mpsc::channel();
     let repl = std::thread::Builder::new()
         .stack_size(eval::STACK_SIZE)
-        .spawn(|| run(tx))
+        .spawn(|| run(tx, krx))
         .expect("cannot start interpreter thread");
-    graphics::window_loop(rx);
+    graphics::window_loop(rx, ktx);
     let code = repl.join().unwrap_or(1);
     use std::io::Write;
     let _ = std::io::stdout().flush();
@@ -84,7 +85,10 @@ fn options(args: &[String]) -> Result<Options, i32> {
     Ok(o)
 }
 
-fn run(frames: std::sync::mpsc::Sender<graphics::Frame>) -> i32 {
+fn run(
+    frames: std::sync::mpsc::Sender<graphics::Frame>,
+    keys: std::sync::mpsc::Receiver<i64>,
+) -> i32 {
     let args: Vec<String> = std::env::args().collect();
     let opts = match options(&args) {
         Ok(o) => o,
@@ -92,6 +96,7 @@ fn run(frames: std::sync::mpsc::Sender<graphics::Frame>) -> i32 {
     };
     let mut it = Interp::new();
     it.gfx.tx = Some(frames);
+    it.gfx.keys = Some(keys);
     if it.stdin_tty {
         eprintln!("XLISP-PLUS version {}", env!("CARGO_PKG_VERSION"));
     }

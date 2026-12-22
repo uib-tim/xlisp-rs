@@ -175,6 +175,8 @@ impl Interp {
     /// C `toplevelloop`: read, evaluate and print until end of input, then exit.
     pub fn toplevel_loop(&mut self) -> LResult {
         loop {
+            // The prompt and the next form are on the terminal, not in the window.
+            self.gfx.revert();
             if self.stdin_tty {
                 let mut prompt = self.package_prompt();
                 prompt.extend_from_slice(b"> ");

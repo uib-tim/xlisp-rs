@@ -70,11 +70,12 @@ pub fn popen(cmd: &str, write: bool) -> std::io::Result<std::process::Child> {
 
 /// C `xgetc` (GET-KEY): one key from the terminal, without echo or waiting for
 /// Enter. Cursor keys (`ESC [ x`) give `x + 256` and `ESC [ n x` give
-/// `x + 256 * (n + 2)`, as in C; -1 when there is no terminal.
+/// `x + 256 * (n + 2)`, as in C. Meanwhile `poll` is asked for a key from
+/// elsewhere (the graphics window). None when there is no terminal.
 /// ponytail: `stty` instead of termios calls (no unsafe, no libc); an ESC
 /// followed by a non-`[` key returns ESC and drops that key (C keeps it as typeahead).
 #[cfg(unix)]
-pub fn get_key() -> i64 {
+pub fn get_key(poll: &mut dyn FnMut() -> Option<i64>) -> Option<i64> {
     use std::fs::File;
     use std::io::Read;
     use std::process::{Command, Stdio};
@@ -91,7 +92,7 @@ pub fn get_key() -> i64 {
             .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
     };
     let (Ok(mut tty), Some(saved)) = (File::open("/dev/tty"), stty(&["-g"])) else {
-        return -1;
+        return None;
     };
     // `time 1`: a read gives up after 0.1 s, so an ESC alone can be told apart.
     stty(&["-icanon", "-echo", "min", "0", "time", "1"]);
@@ -103,6 +104,10 @@ pub fn get_key() -> i64 {
         if let Some(c) = next() {
             break c;
         }
+        if let Some(k) = poll() {
+            stty(&[&saved]);
+            return Some(k);
+        }
     };
     let c = match (c, next()) {
         (27, Some(0x5B)) => match next() {
@@ -113,21 +118,30 @@ pub fn get_key() -> i64 {
         (c, _) => c,
     };
     stty(&[&saved]);
-    c
+    Some(c)
 }
 
 /// C `xgetc` (GET-KEY) on Windows: `_getch`; extended keys give their code + 256.
+/// Meanwhile `poll` is asked for a key from elsewhere (the graphics window).
 #[cfg(windows)]
-pub fn get_key() -> i64 {
+pub fn get_key(poll: &mut dyn FnMut() -> Option<i64>) -> Option<i64> {
     unsafe extern "C" {
         fn _getch() -> i32;
+        fn _kbhit() -> i32;
     }
-    // SAFETY: `_getch` is the C runtime's console read; it takes no arguments.
+    // SAFETY: `_kbhit`/`_getch` are the C runtime's console reads; no arguments.
+    while unsafe { _kbhit() } == 0 {
+        if let Some(k) = poll() {
+            return Some(k);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    // SAFETY: as above.
     let c = unsafe { _getch() };
-    if c == 0 || c == 0xE0 {
+    Some(if c == 0 || c == 0xE0 {
         // SAFETY: as above.
         256 + unsafe { _getch() } as i64
     } else {
         c as i64
-    }
+    })
 }

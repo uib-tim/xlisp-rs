@@ -3,6 +3,9 @@
 //! BRUSH draw into our own pixel buffer, shown in a `minifb` window that lives
 //! on the main thread; CLS GOTO-XY CLEOL send ANSI sequences in text mode.
 //!
+//! Keys pressed in the window are read by GET-KEY and, in graphics mode, by
+//! console input (READ-LINE...), as in the Qt build where the window is the console.
+//!
 //! As in C, the window is refreshed (a copy of the buffer is sent to the main
 //! thread) only on MODE, on keyboard input and at an error, not after every
 //! primitive. In graphics mode console output is drawn in the window.
@@ -29,6 +32,10 @@ const PALETTE: [u32; 16] = [
 pub struct Graphics {
     /// Where frames go: the main thread's window loop (None in tests).
     pub tx: Option<Sender<Frame>>,
+    /// Keys pressed in the window (codes as GET-KEY; -1: the window was closed).
+    pub keys: Option<Receiver<i64>>,
+    /// The window is open (a frame was sent and it was not closed since).
+    open: bool,
     /// C `gModeOut`: console output goes to the window.
     pub out: bool,
     /// C `gModeInit`: the window has been opened.
@@ -55,6 +62,8 @@ impl Default for Graphics {
     fn default() -> Self {
         Graphics {
             tx: None,
+            keys: None,
+            open: false,
             out: false,
             init: false,
             w: 0,
@@ -81,9 +90,66 @@ impl Graphics {
     }
 
     /// C `update`: show the buffer.
-    fn update(&self) {
+    fn update(&mut self) {
         if let Some(tx) = &self.tx {
-            let _ = tx.send((self.buf.clone(), self.w, self.h));
+            self.open |= tx.send((self.buf.clone(), self.w, self.h)).is_ok();
+        }
+    }
+
+    /// The next key pressed in the window, waiting for it if `wait`;
+    /// None when the window is not open (or, without `wait`, no key is pending).
+    pub fn key(&mut self, wait: bool) -> Option<i64> {
+        while self.open {
+            let rx = self.keys.as_ref()?;
+            let k = if wait {
+                rx.recv().ok()?
+            } else {
+                rx.try_recv().ok()?
+            };
+            if k >= 0 {
+                return Some(k);
+            }
+            self.open = false;
+        }
+        None
+    }
+
+    /// Forget the keys pressed in the window and not read.
+    pub fn drain_keys(&mut self) {
+        while self.key(false).is_some() {}
+    }
+
+    /// Console input in graphics mode: a line typed in the window, echoed there,
+    /// with Backspace; None if the window is not open.
+    pub fn read_line(&mut self) -> Option<Vec<u8>> {
+        self.flush();
+        let mut line = Vec::new();
+        loop {
+            match self.key(true)? {
+                10 => {
+                    self.putc(b'\n');
+                    self.update();
+                    line.push(b'\n');
+                    return Some(line);
+                }
+                8 | 127 if line.pop().is_some() => {
+                    self.putc(8);
+                    let (cw, ch) = self.metrics();
+                    let (x, y) = (self.x, self.y - ch + 2);
+                    for py in y..y + ch {
+                        for px in x..x + cw {
+                            self.plot(px, py, self.bg);
+                        }
+                    }
+                }
+                c @ 32..=255 if c != 127 => {
+                    line.push(c as u8);
+                    self.putc(c as u8);
+                    self.flush_text();
+                }
+                _ => continue,
+            }
+            self.update();
         }
     }
 
@@ -293,7 +359,35 @@ impl Graphics {
 /// The main thread: show the frames the interpreter sends until it ends.
 /// No window is opened until the first frame; one closed by the user comes
 /// back with the next.
-pub fn window_loop(rx: Receiver<Frame>) {
+pub fn window_loop(rx: Receiver<Frame>, keys: Sender<i64>) {
+    /// Keys pressed in the window: typed characters, and the keys that are
+    /// no characters with the codes GET-KEY gives for them on a terminal
+    /// (cursor keys: ESC [ x is x + 256).
+    struct Keys(Sender<i64>);
+    impl minifb::InputCallback for Keys {
+        fn add_char(&mut self, c: u32) {
+            if (32..=255).contains(&c) && c != 127 {
+                let _ = self.0.send(c as i64);
+            }
+        }
+        fn set_key_state(&mut self, k: minifb::Key, down: bool) {
+            use minifb::Key;
+            let code = match k {
+                Key::Enter | Key::NumPadEnter => 10,
+                Key::Backspace => 8,
+                Key::Tab => 9,
+                Key::Escape => 27,
+                Key::Up => 256 + 65,
+                Key::Down => 256 + 66,
+                Key::Right => 256 + 67,
+                Key::Left => 256 + 68,
+                _ => return,
+            };
+            if down {
+                let _ = self.0.send(code);
+            }
+        }
+    }
     let mut win: Option<minifb::Window> = None;
     let mut last: Option<Frame> = None;
     loop {
@@ -309,6 +403,9 @@ pub fn window_loop(rx: Receiver<Frame>) {
                     drop(win.take()); // close the old window before opening one of the new size
                     let opts = minifb::WindowOptions::default();
                     win = minifb::Window::new("XLISP-PLUS Graphics", f.1, f.2, opts).ok();
+                    if let Some(wi) = &mut win {
+                        wi.set_input_callback(Box::new(Keys(keys.clone())));
+                    }
                 }
                 last = Some(f);
             }
@@ -321,6 +418,7 @@ pub fn window_loop(rx: Receiver<Frame>) {
         }
         if win.as_ref().is_some_and(|wi| !wi.is_open()) {
             (win, last) = (None, None);
+            let _ = keys.send(-1);
         }
     }
 }
