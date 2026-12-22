@@ -1,8 +1,8 @@
 {
   "name": "xlisp",
   "displayName": "XLISP-PLUS",
-  "description": "XLISP-PLUS for VS Code: syntax colours, run files and a REPL with the xlisp interpreter, completion and help from the XLISP-PLUS glossary.",
-  "version": "0.1.0",
+  "description": "XLISP-PLUS for VS Code: syntax colours, lint, run files and a REPL with the xlisp interpreter, completion and help from the XLISP-PLUS glossary.",
+  "version": "0.2.0",
   "publisher": "uib-tim",
   "license": "SEE LICENSE IN LICENSE",
   "repository": {
@@ -107,6 +107,20 @@
           "type": "string",
           "default": "xlisp",
           "description": "The xlisp interpreter: a command on the PATH or a full path."
+        },
+        "xlisp.lint.enable": {
+          "type": "boolean",
+          "default": true,
+          "description": "Check .lsp files with `xlisp --lint` when they are opened or saved."
+        },
+        "xlisp.lint.forbidden": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "scope": "resource",
+          "description": "Forms reported as not allowed, e.g. [\"setq\", \"do\", \"loop\"]. Set it per project in .vscode/settings.json."
         }
       }
     }
