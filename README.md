@@ -59,10 +59,13 @@ xlisp [options] [file ...]
 | `-wfile` | Start from the workspace `file` instead of `xlisp.wks` |
 | `-w` | Do not restore a workspace; load `init.lsp` |
 | `-?` | Help |
+| `--lint [--forbid=a,b] file ...` | Check the files without running them (see below) |
 
 At startup `xlisp` restores `xlisp.wks` if there is one in the current folder, otherwise it loads `init.lsp`. `(save "name")` writes a workspace and `(restore "name")` reads it back. The workspace format is our own: it does not read `.wks` files from the C version.
 
 Many example files need the Common Lisp extras: `(load "common")` and `(load "common2")`. To have these and the tools ready at every start, build a workspace: in a copy of `req/lsp` (it needs `glos.txt`), run `xlisp makewks`, which writes `xlisp.wks` there.
+
+`xlisp --lint file.lsp` checks a file without running it and prints one line per finding, as `file:line:column: error|warning: message`: read errors such as unbalanced parentheses, undefined functions and variables (naming the library file to load, such as `common.lsp`), Lisp functions called with a wrong number of arguments, and the forms listed in `--forbid=` (for example `--forbid=setq,do,loop` in an assignment that does not allow them). Only definitions are evaluated (`defun`, `defmacro`, `defstruct`, also those of the files the program loads), so nothing else runs. The exit code is 1 if there are errors. The VS Code extension in `vscode-xlisp/` uses it.
 
 Interactive input has line editing and history. Prompts, messages and errors go to stderr, as in the C version, so `xlisp file.lsp > out.txt` keeps only the program's output.
 
