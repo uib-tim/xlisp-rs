@@ -19,3 +19,4 @@ exclude:
   - calvache
   - practica
   - paintball
+  - vscode-xlisp
