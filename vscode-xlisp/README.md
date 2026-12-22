@@ -31,7 +31,9 @@ The same check runs on the command line: `xlisp --lint --forbid=setq,loop file.l
 
 ## Install
 
-Download [`xlisp-vscode.vsix`](https://github.com/uib-tim/xlisp-rs/releases/latest/download/xlisp-vscode.vsix) and run `code --install-extension xlisp-vscode.vsix`, or in VS Code: Extensions view → `…` → **Install from VSIX…**.
+From the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=uib-tim.xlisp): search for **XLISP** in the Extensions view, or run `code --install-extension uib-tim.xlisp`. VS Code keeps it up to date.
+
+Without the Marketplace: download [`xlisp-vscode.vsix`](https://github.com/uib-tim/xlisp-rs/releases/latest/download/xlisp-vscode.vsix) and run `code --install-extension xlisp-vscode.vsix`, or in VS Code: Extensions view → `…` → **Install from VSIX…**.
 
 ## Requirements
 

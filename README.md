@@ -85,14 +85,7 @@ Characters are ISO Latin-1, as in the C version on Linux and macOS: `(string-upc
 
 ### VS Code
 
-The XLISP-PLUS extension for VS Code (in `vscode-xlisp/`) adds syntax colours, snippets, completion and parameter hints, a **Run File** button, a REPL that receives the form under the cursor (`Ctrl+Enter`, `Cmd+Enter` on macOS) and lint on save with `xlisp --lint`. To install it, download it and install it from the terminal:
-
-```sh
-curl -LO https://github.com/uib-tim/xlisp-rs/releases/latest/download/xlisp-vscode.vsix
-code --install-extension xlisp-vscode.vsix
-```
-
-or download [`xlisp-vscode.vsix`](https://github.com/uib-tim/xlisp-rs/releases/latest/download/xlisp-vscode.vsix) and, in VS Code, use Extensions view → `…` → **Install from VSIX…**. It needs `xlisp` on the `PATH` (or its full path in the `xlisp.path` setting). See [vscode-xlisp/README.md](https://github.com/uib-tim/xlisp-rs/tree/main/vscode-xlisp#readme) for the settings, such as the forms an assignment forbids.
+The XLISP-PLUS extension for VS Code (in `vscode-xlisp/`) adds syntax colours, snippets, completion and parameter hints, a **Run File** button, a REPL that receives the form under the cursor (`Ctrl+Enter`, `Cmd+Enter` on macOS) and lint on save with `xlisp --lint`. Install it from the [Visual Studio Marketplace](https://marketplace.visualstudio.com/items?itemName=uib-tim.xlisp): in VS Code, search for **XLISP** in the Extensions view, or run `code --install-extension uib-tim.xlisp`. VS Code then keeps it up to date. Without the Marketplace, download [`xlisp-vscode.vsix`](https://github.com/uib-tim/xlisp-rs/releases/latest/download/xlisp-vscode.vsix) and run `code --install-extension xlisp-vscode.vsix`. It needs `xlisp` on the `PATH` (or its full path in the `xlisp.path` setting). See [vscode-xlisp/README.md](https://github.com/uib-tim/xlisp-rs/tree/main/vscode-xlisp#readme) for the settings, such as the forms an assignment forbids.
 
 ## Tests
 
@@ -114,10 +107,11 @@ Releases are built by [dist](https://opensource.axo.dev/cargo-dist/) from a vers
 
 3. The `Release` workflow (`.github/workflows/release.yml`) builds every target, creates the GitHub Release and uploads the binaries and the `xlisp-installer.sh`/`xlisp-installer.ps1` installers. Follow it with `gh run watch` or in the Actions tab.
 
-4. Add the VS Code extension to the release (once the Release workflow has created it):
+4. Add the VS Code extension to the release (once the Release workflow has created it) and, if it changed (bump `version` in `vscode-xlisp/package.json` first), publish it to the Marketplace:
 
    ```sh
    cd vscode-xlisp && npm run package && gh release upload v4.0.0 xlisp-vscode.vsix --clobber
+   npx @vscode/vsce publish --packagePath xlisp-vscode.vsix
    ```
 
 The tag must match the `Cargo.toml` version, or dist refuses to build. Installed copies update with `xlisp-update`.
