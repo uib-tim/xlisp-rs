@@ -118,7 +118,17 @@ impl Graphics {
         while self.open {
             let rx = self.keys.as_ref()?;
             let k = if wait {
-                rx.recv().ok()?
+                // Wake up now and then to see whether Ctrl+C was pressed.
+                match rx.recv_timeout(Duration::from_millis(50)) {
+                    Ok(k) => k,
+                    Err(RecvTimeoutError::Timeout) => {
+                        if crate::os::INTERRUPT.load(std::sync::atomic::Ordering::Relaxed) {
+                            return Some(10);
+                        }
+                        continue;
+                    }
+                    Err(_) => return None,
+                }
             } else {
                 rx.try_recv().ok()?
             };

@@ -566,6 +566,9 @@ pub fn loop_(it: &mut Interp, args: Value) -> LResult {
     let forms = it.list_items(args);
     it.in_block(Value::Nil, |it| {
         loop {
+            if !forms.iter().any(|&f| it.is_cons(f)) {
+                it.safe_point()?; // (loop) evaluates nothing: still let Ctrl+C stop it
+            }
             for &f in &forms {
                 if it.is_cons(f) {
                     it.eval(f)?;
@@ -808,6 +811,7 @@ pub fn errset(it: &mut Interp, mut args: Value) -> LResult {
             if !flag.is_nil() {
                 it.print_error(&e);
             }
+            it.err_loc = None;
             Ok(Value::Nil)
         }
         Err(e) => Err(e),
