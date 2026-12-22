@@ -474,6 +474,7 @@ pub static TABLE: &[Builtin] = &[
     subr("TRUENAME", io_::truename),
     subr("DELETE-FILE", io_::delete_file),
     subr("SYSTEM", io_::system),
+    subr("GET-KEY", io_::get_key),
     subr("POPEN", io_::popen),
     subr("GOTO-XY", crate::graphics::goto_xy),
     subr("CLS", crate::graphics::cls),

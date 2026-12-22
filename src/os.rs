@@ -67,3 +67,67 @@ pub fn popen(cmd: &str, write: bool) -> std::io::Result<std::process::Child> {
     }
     c.spawn()
 }
+
+/// C `xgetc` (GET-KEY): one key from the terminal, without echo or waiting for
+/// Enter. Cursor keys (`ESC [ x`) give `x + 256` and `ESC [ n x` give
+/// `x + 256 * (n + 2)`, as in C; -1 when there is no terminal.
+/// ponytail: `stty` instead of termios calls (no unsafe, no libc); an ESC
+/// followed by a non-`[` key returns ESC and drops that key (C keeps it as typeahead).
+#[cfg(unix)]
+pub fn get_key() -> i64 {
+    use std::fs::File;
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    let stty = |args: &[&str]| {
+        let tty = File::open("/dev/tty").ok()?;
+        let out = Command::new("stty")
+            .args(args)
+            .stdin(tty)
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    let (Ok(mut tty), Some(saved)) = (File::open("/dev/tty"), stty(&["-g"])) else {
+        return -1;
+    };
+    // `time 1`: a read gives up after 0.1 s, so an ESC alone can be told apart.
+    stty(&["-icanon", "-echo", "min", "0", "time", "1"]);
+    let mut next = || {
+        let mut b = [0u8; 1];
+        matches!(tty.read(&mut b), Ok(1)).then_some(b[0] as i64)
+    };
+    let c = loop {
+        if let Some(c) = next() {
+            break c;
+        }
+    };
+    let c = match (c, next()) {
+        (27, Some(0x5B)) => match next() {
+            Some(n @ 0x30..=0x39) => next().unwrap_or(0) + 256 * (n - 0x30 + 2),
+            Some(x) => x + 256,
+            None => 27,
+        },
+        (c, _) => c,
+    };
+    stty(&[&saved]);
+    c
+}
+
+/// C `xgetc` (GET-KEY) on Windows: `_getch`; extended keys give their code + 256.
+#[cfg(windows)]
+pub fn get_key() -> i64 {
+    unsafe extern "C" {
+        fn _getch() -> i32;
+    }
+    // SAFETY: `_getch` is the C runtime's console read; it takes no arguments.
+    let c = unsafe { _getch() };
+    if c == 0 || c == 0xE0 {
+        // SAFETY: as above.
+        256 + unsafe { _getch() } as i64
+    } else {
+        c as i64
+    }
+}
