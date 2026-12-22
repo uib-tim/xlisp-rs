@@ -131,6 +131,22 @@ fn load_relative_to_loading_file() {
     assert!(out.contains("42\n") && !out.contains("error:"), "{out}");
 }
 
+/// An error in code read from a user file says where that code is.
+#[test]
+fn error_reports_file_and_line() {
+    let dir = std::env::temp_dir().join(format!("xlisp-errloc-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("f.lsp");
+    std::fs::write(&file, "(defun f (x)\n  (+ x\n     1))\n").unwrap();
+    let load = format!("(load {:?})\n(f 'a)\n(car 3)\n", file.to_str().unwrap());
+    let out = run_args(None, &[], &load);
+    std::fs::remove_dir_all(&dir).unwrap();
+    let at = format!("error: bad argument type - a\n  at {}:2\n", file.display());
+    assert!(out.contains(&at), "{out}");
+    // An error typed in the break loop is not placed in the file.
+    assert!(out.contains("error: bad argument type - 3\n2>"), "{out}");
+}
+
 /// `xlisp --lint`: one line per finding, exit code 1 when there are errors.
 #[test]
 fn lint_reports_findings() {

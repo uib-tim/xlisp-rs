@@ -149,6 +149,17 @@ pub struct Interp {
     pub gfx: crate::graphics::Graphics,
     /// Directory of the file being LOADed, searched for nested LOADs (not in C).
     pub load_dir: Option<std::path::PathBuf>,
+    /// The stream LOAD reads a user file from, and its index in `pos_files`.
+    pub load_pos: Option<(Value, u32)>,
+    /// Where the lists read from user files start: (file, line). Kept for
+    /// error messages; entries of freed lists are dropped by the GC.
+    pub positions: std::collections::HashMap<crate::value::Ref, (u32, u32)>,
+    pub pos_files: Vec<String>,
+    /// `file:line` of the form that signalled the error being reported.
+    pub err_loc: Option<String>,
+    /// Stack height where the current break loop started: forms below it
+    /// belong to the error that opened the loop.
+    pub loc_base: usize,
     /// Set while `xlisp --lint` reads a file: where its lists start (lint.rs).
     pub lint: Option<crate::lint::Positions>,
     /// C `gccalls`, and `anodes` (only reported by ROOM).
@@ -199,6 +210,11 @@ impl Interp {
             read_pw: false,
             gfx: Default::default(),
             load_dir: None,
+            load_pos: None,
+            positions: Default::default(),
+            pos_files: Vec::new(),
+            err_loc: None,
+            loc_base: 0,
             lint: None,
             debug_level: 0,
             pending_image: None,
@@ -394,6 +410,8 @@ impl Interp {
 
     /// Back to the top level after an error.
     pub fn reset(&mut self) {
+        self.err_loc = None;
+        self.loc_base = 0;
         self.restore(Saved {
             sp: 0,
             env: Value::Nil,

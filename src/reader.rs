@@ -8,6 +8,7 @@
 use num_bigint::BigInt;
 
 use crate::interp::Interp;
+use crate::io::Stream;
 use crate::number::{Num, cpx, div2, int};
 use crate::symbol::Found;
 use crate::value::{LResult, Obj, Value, error, fail};
@@ -473,6 +474,10 @@ impl Interp {
     /// C `plist`: the rest of a list after `(`.
     fn plist(&mut self, inp: Value) -> LResult {
         let start = self.lint_offset(inp);
+        let line = match (self.load_pos, self.heap.get(inp)) {
+            (Some((s, f)), Some(Obj::Stream(Stream::File(i)))) if s == inp => Some((f, i.lines)),
+            _ => None,
+        };
         // The list hangs from a rooted anchor cell: read macros may run Lisp code.
         let anchor = self.cons(Value::Nil, Value::Nil);
         let sp = self.stack.len();
@@ -482,6 +487,9 @@ impl Interp {
         r?;
         let list = self.cdr(anchor);
         self.lint_mark(list, start);
+        if let (Some(at), Value::Obj(r)) = (line, list) {
+            self.positions.insert(r, at);
+        }
         Ok(list)
     }
 

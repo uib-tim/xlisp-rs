@@ -108,6 +108,10 @@ pub fn get_key(poll: &mut dyn FnMut() -> Option<i64>) -> Option<i64> {
             stty(&[&saved]);
             return Some(k);
         }
+        if INTERRUPT.load(std::sync::atomic::Ordering::Relaxed) {
+            stty(&[&saved]);
+            return Some(-1);
+        }
     };
     let c = match (c, next()) {
         (27, Some(0x5B)) => match next() {
@@ -134,6 +138,9 @@ pub fn get_key(poll: &mut dyn FnMut() -> Option<i64>) -> Option<i64> {
         if let Some(k) = poll() {
             return Some(k);
         }
+        if INTERRUPT.load(std::sync::atomic::Ordering::Relaxed) {
+            return Some(-1);
+        }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     // SAFETY: as above.
@@ -144,4 +151,44 @@ pub fn get_key(poll: &mut dyn FnMut() -> Option<i64>) -> Option<i64> {
     } else {
         c as i64
     })
+}
+
+/// Set by Ctrl+C (C `sigint_received`); the evaluator checks it at every safe point.
+pub static INTERRUPT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// True once after Ctrl+C was pressed.
+pub fn take_interrupt() -> bool {
+    INTERRUPT.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Ctrl+C sets `INTERRUPT` instead of ending the program (C `onintr`).
+#[cfg(unix)]
+pub fn catch_interrupt() {
+    extern "C" fn on_int(_: i32) {
+        INTERRUPT.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    unsafe extern "C" {
+        fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
+    }
+    // SAFETY: the handler only stores to an atomic. SIGINT is 2 on every Unix.
+    unsafe { signal(2, on_int) };
+}
+
+/// Ctrl+C sets `INTERRUPT` instead of ending the program (C `onintr`).
+#[cfg(windows)]
+pub fn catch_interrupt() {
+    extern "system" fn on_ctrl(event: u32) -> i32 {
+        // CTRL_C_EVENT = 0; the others (close, Ctrl+Break) keep their default.
+        if event != 0 {
+            return 0;
+        }
+        INTERRUPT.store(true, std::sync::atomic::Ordering::Relaxed);
+        1
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetConsoleCtrlHandler(handler: extern "system" fn(u32) -> i32, add: i32) -> i32;
+    }
+    // SAFETY: the handler only stores to an atomic.
+    unsafe { SetConsoleCtrlHandler(on_ctrl, 1) };
 }

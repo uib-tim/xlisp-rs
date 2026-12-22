@@ -41,12 +41,26 @@ impl Interp {
             }
         }
         out.push(b'\n');
+        if let Some(at) = self.err_loc.take() {
+            out.extend_from_slice(&crate::io::latin1(format!("  at {at}\n").as_bytes()));
+        }
         if let Some(c) = cmsg {
             out.extend_from_slice(&crate::io::latin1(
                 format!("if continued: {c}\n").as_bytes(),
             ));
         }
         self.put(s, &out);
+    }
+
+    /// `file:line` of the innermost form being evaluated that was read from a
+    /// user file: the topmost such list on the stack (EVAL pushes each form).
+    fn error_loc(&self) -> Option<String> {
+        let base = self.loc_base.min(self.stack.len());
+        self.stack[base..].iter().rev().find_map(|v| {
+            let Value::Obj(r) = v else { return None };
+            let (f, line) = self.positions.get(r)?;
+            Some(format!("{}:{line}", self.pos_files[*f as usize]))
+        })
     }
 
     /// C `xlerror` with `*BREAKENABLE*` set: the break loop takes over the error.
@@ -56,6 +70,9 @@ impl Interp {
             return e;
         };
         self.gfx.revert();
+        if self.err_loc.is_none() {
+            self.err_loc = self.error_loc();
+        }
         if self.value(self.s.breakenable).is_nil() {
             return Unwind::Error { msg, arg };
         }
@@ -93,6 +110,7 @@ impl Interp {
             self.baktrace(n);
         }
         self.debug_level += 1;
+        let old_base = std::mem::replace(&mut self.loc_base, self.stack.len());
         let r = loop {
             self.gfx.revert();
             // C: "PKG 1> " in a break loop, "PKG> " at the top level.
@@ -135,6 +153,7 @@ impl Interp {
                 Err(e) => break Err(e),
             }
         };
+        self.loc_base = old_base;
         self.debug_level -= 1;
         r
     }
@@ -187,6 +206,7 @@ impl Interp {
             let Some(expr) = self.read(input)? else {
                 exit(0);
             };
+            crate::os::take_interrupt(); // a Ctrl+C at the prompt stops nothing
             let v = self.eval_toplevel(expr)?;
             // C: every value on its own line; none for (values).
             let vals = self.values_of(v);

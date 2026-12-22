@@ -55,6 +55,8 @@ pub struct Input {
     line: Vec<u8>,
     pos: usize,
     back: Vec<u8>,
+    /// Lines read so far: the number of the line being read.
+    pub lines: u32,
 }
 
 impl Input {
@@ -64,6 +66,7 @@ impl Input {
             line: Vec::new(),
             pos: 0,
             back: Vec::new(),
+            lines: 0,
         }
     }
 
@@ -77,6 +80,7 @@ impl Input {
             if !matches!(self.src.read_until(b'\n', &mut self.line), Ok(n) if n > 0) {
                 return None;
             }
+            self.lines += 1;
             if !self.line.is_ascii() {
                 self.line = latin1(&self.line);
             }
@@ -144,8 +148,11 @@ impl BufRead for LineEditor {
                     }
                     format!("{line}\n").into_bytes()
                 }
-                // ponytail: Ctrl-C gives an empty line; C's console handler is not emulated.
-                Err(rustyline::error::ReadlineError::Interrupted) => b"\n".to_vec(),
+                // Ctrl+C: an empty line, and a running program stops at its next safe point.
+                Err(rustyline::error::ReadlineError::Interrupted) => {
+                    crate::os::INTERRUPT.store(true, std::sync::atomic::Ordering::Relaxed);
+                    b"\n".to_vec()
+                }
                 Err(_) => Vec::new(), // end of input
             };
             self.pos = 0;
@@ -587,6 +594,13 @@ impl Interp {
         let Some((inp, dir)) = open_lisp_file(&name, self.load_dir.as_deref()) else {
             return Ok(false);
         };
+        let base = Path::new(&name).file_name().unwrap_or_default();
+        let user_file = !EMBEDDED.iter().any(|(n, _)| base == *n);
+        let file = dir.as_deref().filter(|_| user_file).map(|d| {
+            self.pos_files
+                .push(d.join(base).to_string_lossy().into_owned());
+            self.pos_files.len() as u32 - 1
+        });
         let old_dir = std::mem::replace(&mut self.load_dir, dir);
         if verbose {
             let dbg = self.std_stream("*DEBUG-IO*");
@@ -595,6 +609,7 @@ impl Interp {
         let pkg = self.s.package;
         let old_pack = self.value(pkg);
         let strm = self.heap.alloc(Obj::Stream(Stream::File(inp)));
+        let old_pos = std::mem::replace(&mut self.load_pos, file.map(|f| (strm, f)));
         let r = self.scoped(|it| {
             it.stack.extend([old_pack, strm]);
             it.env = Value::Nil;
@@ -611,6 +626,7 @@ impl Interp {
         });
         self.set_value(pkg, old_pack);
         self.load_dir = old_dir;
+        self.load_pos = old_pos;
         if let Some(Obj::Stream(st)) = self.heap.get_mut(strm) {
             *st = Stream::Closed;
         }

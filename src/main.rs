@@ -157,6 +157,9 @@ fn run(
         it.set_value(so, out);
         return lint::run(&mut it, &opts.files, &opts.forbid);
     }
+    if it.stdin_tty {
+        os::catch_interrupt(); // interactive: Ctrl+C goes back to the top level
+    }
     if !restored {
         // C: an error during startup goes to the top level (or the break loop).
         let r = it.load("init.lsp", true, false);

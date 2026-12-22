@@ -22,6 +22,10 @@ pub const MIN_THRESHOLD: usize = 100_000;
 
 impl Interp {
     pub fn safe_point(&mut self) -> LResult<()> {
+        // C `oscheck`: Ctrl+C goes back to the top level.
+        if crate::os::take_interrupt() {
+            return crate::debug::top_level(self, &[]).map(|_| ());
+        }
         if self.gc_stress || self.heap.allocated >= self.gc_threshold {
             self.collect()?;
         }
@@ -101,6 +105,9 @@ impl Interp {
                 | Obj::Free => {}
             }
         }
+        // Forget where freed lists were read: their slots get reused.
+        self.positions
+            .retain(|r, _| index(Value::Obj(*r)).is_some_and(|i| marks[i]));
         let live = self.heap.sweep(&marks);
         self.gc_threshold = live.max(MIN_THRESHOLD);
         self.gc_count += 1;
