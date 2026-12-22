@@ -5,7 +5,7 @@ const vscode = require('vscode');
 const cp = require('child_process');
 const fs = require('fs');
 const path = require('path');
-const { formAt, loadGlossary, parseLint } = require('./lisp');
+const { formAt, loadGlossary, parseLint, callAt, sigParams, userDefs } = require('./lisp');
 
 // The terminal running xlisp (the REPL).
 let repl;
@@ -96,32 +96,66 @@ function sendToRepl() {
   repl.sendText(text.trimEnd(), true);
 }
 
-// Help for the symbol under the cursor and completion of all documented names.
-function registerGlossary(context) {
+// Help for the symbol under the cursor, completion and the parameters of the
+// call being written: the file's own DEFUNs and DEFMACROs, then the glossary.
+function registerHelp(context) {
   const file = [path.join(__dirname, 'glos.txt'), path.join(__dirname, '..', 'req', 'lsp', 'glos.txt')].find(
     (f) => fs.existsSync(f),
   );
-  if (!file) return;
-  const glossary = loadGlossary(file);
-  const help = (e) => new vscode.MarkdownString().appendCodeblock(e.doc, 'text');
+  const glossary = file ? loadGlossary(file) : new Map();
+  const code = (text) => new vscode.MarkdownString().appendCodeblock(text, 'text');
+  // name -> { sig, doc (Markdown) }, the file's definitions first.
+  const lookup = (doc, name) => {
+    const own = userDefs(doc.getText()).find((d) => d.name === name);
+    if (own) return { sig: own.sig, doc: code(own.doc ? `${own.sig}\n\n${own.doc}` : own.sig) };
+    const e = glossary.get(name);
+    return e && { sig: e.sig, doc: code(e.doc) };
+  };
   context.subscriptions.push(
     vscode.languages.registerHoverProvider('xlisp', {
       provideHover(doc, pos) {
         const range = doc.getWordRangeAtPosition(pos);
-        const e = range && glossary.get(doc.getText(range).toLowerCase());
-        return e && new vscode.Hover(help(e), range);
+        const e = range && lookup(doc, doc.getText(range).toLowerCase());
+        return e && new vscode.Hover(e.doc, range);
       },
     }),
     vscode.languages.registerCompletionItemProvider('xlisp', {
-      provideCompletionItems() {
-        return [...glossary].map(([name, e]) => {
-          const item = new vscode.CompletionItem(name, vscode.CompletionItemKind.Function);
-          item.detail = e.sig;
-          item.documentation = help(e);
+      provideCompletionItems(doc) {
+        const own = userDefs(doc.getText()).map((d) => {
+          const item = new vscode.CompletionItem(d.name, vscode.CompletionItemKind.Function);
+          item.detail = d.sig;
+          item.documentation = d.doc;
+          item.sortText = '0' + d.name; // before the glossary
           return item;
         });
+        const names = new Set(own.map((i) => i.label));
+        const lib = [...glossary].filter(([name]) => !names.has(name)).map(([name, e]) => {
+          const item = new vscode.CompletionItem(name, vscode.CompletionItemKind.Function);
+          item.detail = e.sig;
+          item.documentation = code(e.doc);
+          return item;
+        });
+        return own.concat(lib);
       },
     }),
+    vscode.languages.registerSignatureHelpProvider(
+      'xlisp',
+      {
+        provideSignatureHelp(doc, pos) {
+          const call = callAt(doc.getText(), doc.offsetAt(pos));
+          const e = call && lookup(doc, call.name);
+          if (!e) return null;
+          const info = new vscode.SignatureInformation(e.sig, e.doc);
+          info.parameters = sigParams(e.sig).map((range) => new vscode.ParameterInformation(range));
+          const help = new vscode.SignatureHelp();
+          help.signatures = [info];
+          // A last parameter such as [<arg>...] takes the remaining arguments.
+          help.activeParameter = Math.min(call.arg, Math.max(info.parameters.length - 1, 0));
+          return help;
+        },
+      },
+      { triggerCharacters: [' ', '('], retriggerCharacters: [' ', ')'] },
+    ),
   );
 }
 
@@ -145,7 +179,7 @@ function activate(context) {
     }),
   );
   vscode.workspace.textDocuments.forEach(lint);
-  registerGlossary(context);
+  registerHelp(context);
 }
 
 module.exports = { activate };

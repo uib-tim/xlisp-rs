@@ -2,7 +2,7 @@
   "name": "xlisp",
   "displayName": "XLISP-PLUS",
   "description": "XLISP-PLUS for VS Code: syntax colours, lint, run files and a REPL with the xlisp interpreter, completion and help from the XLISP-PLUS glossary.",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "publisher": "uib-tim",
   "license": "SEE LICENSE IN LICENSE",
   "repository": {
