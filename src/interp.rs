@@ -468,6 +468,15 @@ impl Interp {
     }
 
     /// Unchecked CAR like the C macro: NIL for NIL, panics on a non-list (an interpreter bug).
+    /// Car and cdr of a cons, None for anything else (one heap access).
+    #[inline]
+    pub fn pair(&self, v: Value) -> Option<(Value, Value)> {
+        match self.heap.get(v) {
+            Some(&Obj::Cons(a, d)) => Some((a, d)),
+            _ => None,
+        }
+    }
+
     pub fn car(&self, v: Value) -> Value {
         match (v, self.heap.get(v)) {
             (Value::Nil, _) => Value::Nil,

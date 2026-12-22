@@ -36,10 +36,10 @@ impl Interp {
     }
 
     pub fn make_package(&mut self, names: &[&str]) -> Value {
-        let pack = self.heap.alloc(Obj::Package(Package {
+        let pack = self.heap.alloc(Obj::Package(Box::new(Package {
             names: names.iter().map(|n| n.as_bytes().to_vec()).collect(),
             ..Package::default()
-        }));
+        })));
         self.packages.push(pack);
         pack
     }
@@ -282,7 +282,7 @@ impl Interp {
 
     /// C `xlmakesym`: a fresh uninterned symbol.
     pub fn make_symbol(&mut self, name: &[u8]) -> Value {
-        self.heap.alloc(Obj::Symbol(Symbol {
+        self.heap.alloc(Obj::Symbol(Box::new(Symbol {
             name: name.to_vec(),
             value: Value::Unbound,
             function: Value::Unbound,
@@ -290,7 +290,7 @@ impl Interp {
             package: Value::Nil,
             special: false,
             constant: false,
-        }))
+        })))
     }
 
     /// C `senter` during initialization: ":NAME" goes to KEYWORD, anything

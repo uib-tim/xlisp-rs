@@ -575,7 +575,7 @@ impl Interp {
             Value::Flonum(f) => Some(Flo(f)),
             Value::Obj(_) => match self.heap.get(v)? {
                 Obj::Bignum(b) => Some(Big(b.clone())),
-                Obj::Ratio(r) => Some(Rat(r.clone())),
+                Obj::Ratio(r) => Some(Rat((**r).clone())),
                 Obj::Complex(r, i) => Some(Cpx(Box::new((self.num(*r)?, self.num(*i)?)))),
                 _ => None,
             },
@@ -596,7 +596,7 @@ impl Interp {
             Fix(i) => Value::Fixnum(i),
             Flo(f) => Value::Flonum(f),
             Big(b) => self.heap.alloc(Obj::Bignum(b)),
-            Rat(r) => self.heap.alloc(Obj::Ratio(r)),
+            Rat(r) => self.heap.alloc(Obj::Ratio(Box::new(r))),
             Cpx(p) => {
                 let (r, i) = *p;
                 let (r, i) = (self.mk(r), self.mk(i));
