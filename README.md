@@ -87,6 +87,21 @@ cargo test                                          # unit, startup, regression 
 cargo test --release --test euler -- --ignored      # the slow Euler problems
 ```
 
+## Releasing
+
+Releases are built by [dist](https://opensource.axo.dev/cargo-dist/) from a version tag:
+
+1. Set `version` in `Cargo.toml` (for example `4.0.0`) and commit it.
+2. Tag that commit with the same version, prefixed with `v`, and push the tag:
+
+   ```sh
+   git tag v4.0.0 && git push --tags
+   ```
+
+3. The `Release` workflow (`.github/workflows/release.yml`) builds every target, creates the GitHub Release and uploads the binaries and the `xlisp-installer.sh`/`xlisp-installer.ps1` installers. Follow it with `gh run watch` or in the Actions tab.
+
+The tag must match the `Cargo.toml` version, or dist refuses to build. Installed copies update with `xlisp-update`.
+
 ## Repository contents
 
 - `src/` — Rust sources
