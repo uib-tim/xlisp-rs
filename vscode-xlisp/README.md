@@ -7,19 +7,36 @@ Support for [XLISP-PLUS](https://github.com/uib-tim/xlisp-rs) `.lsp` files:
 - **Send to REPL** (`Ctrl+Enter`, `Cmd+Enter` on macOS): sends the selection, or the top-level form under the cursor, to the REPL. Starts the REPL if there is none.
 - **XLISP: Start REPL** in the command palette.
 - **Completion and hover help** for every function and variable in the XLISP-PLUS glossary.
+- **Lint** when a file is opened or saved, with `xlisp --lint`: unbalanced parentheses and other read errors, undefined functions and variables (with the library file to load, such as `common.lsp`), Lisp functions called with a wrong number of arguments, and forms not allowed in an assignment.
 
 The graphics window (`MODE`, `DRAW`...) opens on its own.
 
+## Settings
+
+| Setting | Default | |
+|---|---|---|
+| `xlisp.path` | `xlisp` | The interpreter |
+| `xlisp.lint.enable` | `true` | Lint on open and save |
+| `xlisp.lint.forbidden` | `[]` | Forms reported as errors, e.g. `["setq", "do", "loop"]` |
+
+For an assignment, put the forbidden forms in the project's `.vscode/settings.json`:
+
+```json
+{ "xlisp.lint.forbidden": ["setq", "setf", "do", "do*", "dolist", "dotimes", "loop"] }
+```
+
+The same check runs on the command line: `xlisp --lint --forbid=setq,loop file.lsp`.
+
 ## Requirements
 
-The `xlisp` interpreter, from [xlisp-rs](https://github.com/uib-tim/xlisp-rs#install). If it is not on the `PATH`, set `xlisp.path` to its full path.
+The `xlisp` interpreter (a version with `--lint` for linting), from [xlisp-rs](https://github.com/uib-tim/xlisp-rs#install). If it is not on the `PATH`, set `xlisp.path` to its full path.
 
 ## Building
 
 ```sh
 npm test           # checks the form scanner and the glossary parser
-npm run package    # makes xlisp-0.1.0.vsix (copies glos.txt and LICENSE from the repository)
-code --install-extension xlisp-0.1.0.vsix
+npm run package    # makes xlisp-0.2.0.vsix (copies glos.txt and LICENSE from the repository)
+code --install-extension xlisp-0.2.0.vsix
 ```
 
 To try it without packaging, open this folder in VS Code and press `F5`.

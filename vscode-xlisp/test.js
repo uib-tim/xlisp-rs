@@ -20,3 +20,9 @@ assert.match(g.get('defmacro').doc, /DEFINE A MACRO/);
 assert.match(g.get('nil').doc, /empty list/);
 assert.ok(g.size > 400, `${g.size} entries`);
 console.log(`ok (${g.size} glossary entries)`);
+
+const { parseLint } = require('./lisp');
+assert.deepStrictEqual(parseLint('C:\\a\\b.lsp:3:11: warning: too few arguments\nnoise\n'), [
+  { line: 2, column: 10, error: false, message: 'too few arguments' },
+]);
+console.log('ok (lint output)');

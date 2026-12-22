@@ -59,4 +59,14 @@ function loadGlossary(file) {
   return entries;
 }
 
-module.exports = { topLevelForms, formAt, loadGlossary };
+// The findings of `xlisp --lint`: lines "file:line:column: error|warning: message".
+function parseLint(output) {
+  const found = [];
+  for (const line of output.split(/\r?\n/)) {
+    const m = line.match(/^(.*):(\d+):(\d+): (error|warning): (.*)$/);
+    if (m) found.push({ line: +m[2] - 1, column: +m[3] - 1, error: m[4] === 'error', message: m[5] });
+  }
+  return found;
+}
+
+module.exports = { topLevelForms, formAt, loadGlossary, parseLint };
