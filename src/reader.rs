@@ -25,13 +25,20 @@ const RM_LPAR: u16 = 5;
 const RM_RPAR: u16 = 6;
 pub const RM_SEMI: u16 = 7;
 
-// ponytail: case conversion is ASCII only; C used a Latin-1 table (ASCII8),
-// which would corrupt UTF-8 symbol names. No shipped .lsp file has non-ASCII bytes.
+// Characters are ISO Latin-1 (C ASCII8 + ANSI8, `ascii8tbl`): A-Z and
+// 0xC0-0xDE are upper case, a-z and 0xE0-0xFE lower case, except
+// 0xD7/0xF7 (multiply/divide); 0xDF and 0xFF have no other case.
 pub fn is_upper(c: u8) -> bool {
-    c.is_ascii_uppercase()
+    c.is_ascii_uppercase() || ((0xC0..=0xDE).contains(&c) && c != 0xD7)
 }
 pub fn is_lower(c: u8) -> bool {
-    c.is_ascii_lowercase()
+    c.is_ascii_lowercase() || ((0xE0..=0xFE).contains(&c) && c != 0xF7)
+}
+pub fn to_upper(c: u8) -> u8 {
+    if is_lower(c) { c - 0x20 } else { c }
+}
+pub fn to_lower(c: u8) -> u8 {
+    if is_upper(c) { c + 0x20 } else { c }
 }
 
 /// Readtable entry (C `tentry`).
@@ -280,7 +287,6 @@ impl Interp {
                     return Ok(None);
                 }
             }
-            // ponytail: these need later milestones (structs, complex numbers).
             b'.' => {
                 let expr = self.read_required(inp)?;
                 if self.suppressed() {
@@ -569,7 +575,7 @@ impl Interp {
                     } else if preserve {
                         store(&mut buf, c);
                     } else if downcase {
-                        store(&mut buf, c.to_ascii_lowercase());
+                        store(&mut buf, to_lower(c));
                     } else if invert {
                         if is_lower(c) {
                             low += 1;
@@ -577,13 +583,13 @@ impl Interp {
                             up += 1;
                         }
                         let flipped = if is_lower(c) {
-                            c.to_ascii_uppercase()
+                            to_upper(c)
                         } else {
-                            c.to_ascii_lowercase()
+                            to_lower(c)
                         };
                         store(&mut buf, flipped);
                     } else {
-                        store(&mut buf, c.to_ascii_uppercase());
+                        store(&mut buf, to_upper(c));
                     }
                 }
                 _ => break ch,
@@ -593,9 +599,9 @@ impl Interp {
             // Mixed case under :INVERT: undo the inversion (C quirk, documented in the manual).
             for c in &mut buf {
                 *c = if is_upper(*c) {
-                    c.to_ascii_lowercase()
+                    to_lower(*c)
                 } else {
-                    c.to_ascii_uppercase()
+                    to_upper(*c)
                 };
             }
         }

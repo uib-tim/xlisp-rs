@@ -2,7 +2,9 @@
 
 A Rust implementation of **XLISP-PLUS 3.05**, the Lisp interpreter by Tom Almy based on David Betz's XLISP 2.1.
 
-Status: **early development** — nothing runs yet.
+Status: **usable**. It loads the original Lisp files in `req/lsp/` unchanged and passes the original regression suite (`req/lsp/verify/`, 584 tests in `verall.lsp`).
+
+Included: bignums, ratios and complex numbers, packages, multiple values, hash tables, structures, the object system, `FORMAT`, files and streams, the break loop and debugging hooks, `SAVE`/`RESTORE`, and the graphics of the Qt build (`xlispg`) in a window on every platform.
 
 ## Platforms
 
@@ -42,6 +44,48 @@ cargo build --release
 ```
 
 The Lisp runtime files are built into the binary. To use your own copies, set `XLPATH` to their folder (for example `req/lsp`).
+
+## Usage
+
+```
+xlisp [options] [file ...]
+```
+
+| Option | Meaning |
+|--------|---------|
+| `-v` | Load the files verbosely |
+| `-b` | Batch mode: an uncaught error ends the program |
+| `-tfile` | Write a transcript (`DRIBBLE`) to `file` |
+| `-wfile` | Start from the workspace `file` instead of `xlisp.wks` |
+| `-w` | Do not restore a workspace; load `init.lsp` |
+| `-?` | Help |
+
+At startup `xlisp` restores `xlisp.wks` if there is one in the current folder, otherwise it loads `init.lsp`. `(save "name")` writes a workspace and `(restore "name")` reads it back. The workspace format is our own: it does not read `.wks` files from the C version.
+
+Many example files need the Common Lisp extras: `(load "common")` and `(load "common2")`. To have these and the tools ready at every start, build a workspace: in a copy of `req/lsp` (it needs `glos.txt`), run `xlisp makewks`, which writes `xlisp.wks` there.
+
+Interactive input has line editing and history. Prompts, messages and errors go to stderr, as in the C version, so `xlisp file.lsp > out.txt` keeps only the program's output.
+
+### Graphics
+
+The graphics functions of the Qt build (`MODE`, `COLOR`, `MOVE`, `DRAW`, `MOVEREL`, `DRAWREL`, `DRAWRECT`, `DRAWELLIPSE`, `BRUSH`, `FONT`) draw in a window. `(mode 18)` or `(mode 20 0 640 480)` opens it, `(mode 3)` goes back to text mode, and in graphics mode printed text goes to the window. In text mode `CLS`, `GOTO-XY` and `CLEOL` use ANSI terminal sequences. Try, after loading `common` and `common2`:
+
+```lisp
+(load "turtle") (ext:GraphicsDemo)
+(load "qt") (load "spiro") (spiro 20 70 50 30 90)
+(load "qtblocks")
+```
+
+### Characters
+
+Characters are ISO Latin-1, as in the C version on Linux and macOS: `(string-upcase "això")` is `"AIXÒ"`. The terminal and `LOAD` use UTF-8; characters outside Latin-1 read as `?`. Files written with `OPEN` hold Latin-1 bytes, as in C.
+
+## Tests
+
+```sh
+cargo test                                          # unit, startup, regression suite, fast Euler problems
+cargo test --release --test euler -- --ignored      # the slow Euler problems
+```
 
 ## Repository contents
 

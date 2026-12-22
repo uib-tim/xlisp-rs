@@ -15,6 +15,40 @@ use std::rc::Rc;
 use crate::interp::Interp;
 use crate::value::{LResult, Obj, Unwind, Value};
 
+/// Text from outside (UTF-8) as XLISP characters, which are ISO Latin-1 as
+/// in the C Unix builds (ANSI8). A character past U+00FF becomes `?`; bytes
+/// that are not UTF-8 are kept, so Latin-1 text reads as it is.
+pub fn latin1(b: &[u8]) -> Vec<u8> {
+    if b.is_ascii() {
+        return b.to_vec();
+    }
+    let mut out = Vec::with_capacity(b.len());
+    for chunk in b.utf8_chunks() {
+        out.extend(
+            chunk
+                .valid()
+                .chars()
+                .map(|c| u8::try_from(c).unwrap_or(b'?')),
+        );
+        out.extend_from_slice(chunk.invalid());
+    }
+    out
+}
+
+/// XLISP characters (Latin-1) as UTF-8 text.
+pub fn utf8(b: &[u8]) -> String {
+    b.iter().map(|&c| char::from(c)).collect()
+}
+
+/// Write XLISP characters as UTF-8 text.
+fn write_text(w: &mut impl Write, b: &[u8]) -> io::Result<()> {
+    if b.is_ascii() {
+        w.write_all(b)
+    } else {
+        w.write_all(utf8(b).as_bytes())
+    }
+}
+
 /// Line-buffered byte source with push-back (C file pointer + `savech`).
 pub struct Input {
     src: Box<dyn BufRead>,
@@ -42,6 +76,9 @@ impl Input {
             self.pos = 0;
             if !matches!(self.src.read_until(b'\n', &mut self.line), Ok(n) if n > 0) {
                 return None;
+            }
+            if !self.line.is_ascii() {
+                self.line = latin1(&self.line);
             }
         }
         self.pos += 1;
@@ -94,7 +131,7 @@ impl Read for LineEditor {
 impl BufRead for LineEditor {
     fn fill_buf(&mut self) -> io::Result<&[u8]> {
         if self.pos == self.buf.len() {
-            let prompt = String::from_utf8_lossy(&self.prompt.borrow()).into_owned();
+            let prompt = utf8(&self.prompt.borrow());
             self.buf = match self.ed.readline(&prompt) {
                 Ok(line) => {
                     if !line.trim().is_empty() {
@@ -145,6 +182,8 @@ pub struct Pipe {
 }
 
 /// A file stream from OPEN (C `FILETABLE` entry plus the stream node flags).
+/// ponytail: text is written and read as Latin-1 bytes, as in C, while LOAD
+/// and the terminal use UTF-8; encode/decode here if UTF-8 files are wanted.
 pub struct Disk {
     f: File,
     /// C `tname`: the truename, printed and used by DELETE-FILE.
@@ -362,7 +401,7 @@ impl Interp {
                     self.console_line.borrow_mut().clear();
                 }
                 if let (Some(t), Some(c)) = (&mut self.transcript, c) {
-                    let _ = t.write_all(&[c]);
+                    let _ = write_text(t, &[c]);
                 }
                 c
             }
@@ -403,7 +442,7 @@ impl Interp {
                     p.col = if c == b'\n' { 0 } else { p.col + 1 };
                 }
                 if let Some(w) = &mut p.child.stdin {
-                    let _ = w.write_all(bytes);
+                    let _ = write_text(w, bytes);
                 }
             }
             Some(Obj::Stream(Stream::Stdout { col })) => {
@@ -411,7 +450,7 @@ impl Interp {
                     *col = if c == b'\n' { 0 } else { *col + 1 };
                 }
                 let mut out = io::stdout().lock();
-                let _ = out.write_all(bytes).and_then(|_| out.flush());
+                let _ = write_text(&mut out, bytes).and_then(|_| out.flush());
             }
             Some(Obj::Stream(Stream::Console)) => {
                 // C `ostputc`: track the column, expand tabs, ignore a backspace at column 0.
@@ -441,7 +480,7 @@ impl Interp {
                     out.iter().for_each(|&c| self.gfx.putc(c));
                 } else {
                     let _ = io::stdout().flush();
-                    let _ = io::stderr().write_all(&out);
+                    let _ = write_text(&mut io::stderr(), &out);
                 }
                 // The partial line is the prompt for line editing.
                 let mut line = self.console_line.borrow_mut();
@@ -450,7 +489,7 @@ impl Interp {
                     None => line.extend_from_slice(&out),
                 }
                 if let Some(t) = &mut self.transcript {
-                    let _ = t.write_all(&out);
+                    let _ = write_text(t, &out);
                 }
             }
             _ => {}
@@ -525,7 +564,7 @@ impl Interp {
         };
         if verbose {
             let dbg = self.std_stream("*DEBUG-IO*");
-            self.put(dbg, format!("; loading \"{name}\"\n").as_bytes());
+            self.put(dbg, &latin1(format!("; loading \"{name}\"\n").as_bytes()));
         }
         let pkg = self.s.package;
         let old_pack = self.value(pkg);
@@ -804,7 +843,7 @@ pub fn load(it: &mut Interp, args: &[Value]) -> LResult {
     let [verbose, print] = a.keys(it, [":VERBOSE", ":PRINT"])?;
     let verbose = verbose.is_none_or(|v| !v.is_nil());
     let print = print.is_some_and(|v| !v.is_nil());
-    let ok = it.load(&String::from_utf8_lossy(&name), verbose, print)?;
+    let ok = it.load(&utf8(&name), verbose, print)?;
     Ok(if ok { it.s.t } else { Value::Nil })
 }
 
@@ -813,9 +852,9 @@ pub fn load(it: &mut Interp, args: &[Value]) -> LResult {
 /// C `xlgetfname`: a string or a symbol's name.
 pub fn file_name(it: &Interp, v: Value) -> LResult<String> {
     match it.heap.get(v) {
-        Some(Obj::Str(s)) => Ok(String::from_utf8_lossy(s).into_owned()),
+        Some(Obj::Str(s)) => Ok(utf8(s)),
         Some(Obj::Stream(Stream::Disk(d))) => Ok(d.name.clone()),
-        _ if it.is_symbol(v) => Ok(String::from_utf8_lossy(it.symbol_name(v)).into_owned()),
+        _ if it.is_symbol(v) => Ok(utf8(it.symbol_name(v))),
         _ => bad(v),
     }
 }
@@ -1155,7 +1194,7 @@ pub fn output_stream_p(it: &mut Interp, args: &[Value]) -> LResult {
 /// C `xtruename`.
 pub fn truename(it: &mut Interp, args: &[Value]) -> LResult {
     let name = file_name(it, one(args)?)?;
-    Ok(it.make_string(truename_of(&name).as_bytes()))
+    Ok(it.make_string(&latin1(truename_of(&name).as_bytes())))
 }
 
 /// C `xdeletefile`: a file stream is closed first. Only a permission error fails.
@@ -1181,7 +1220,7 @@ pub fn delete_file(it: &mut Interp, args: &[Value]) -> LResult {
 /// C `xsystem`: T on exit status 0, else the status.
 pub fn system(it: &mut Interp, args: &[Value]) -> LResult {
     let cmd = string_arg(it, one(args)?)?;
-    match crate::os::system(&String::from_utf8_lossy(&cmd)) {
+    match crate::os::system(&utf8(&cmd)) {
         Ok(0) => Ok(it.s.t),
         Ok(n) => Ok(Value::Fixnum(n as i64)),
         Err(_) => crate::value::fail("error in system call"),

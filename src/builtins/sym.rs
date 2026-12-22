@@ -232,7 +232,7 @@ pub fn make_symbol(it: &mut Interp, args: &[Value]) -> LResult {
     Ok(it.make_symbol(&name))
 }
 
-/// `(intern name [package])`. ponytail: the second value (status) comes with multiple values.
+/// `(intern name [package])`: the symbol and its status, as FIND-SYMBOL.
 pub fn intern(it: &mut Interp, args: &[Value]) -> LResult {
     let mut a = Args::new(args);
     let name = string_arg(it, a.next()?)?;
@@ -511,7 +511,7 @@ pub fn unintern(it: &mut Interp, args: &[Value]) -> LResult {
         None => it.package_arg(it.current_package_value())?,
     };
     a.done()?;
-    let r = it.unintern(sym, pack);
+    let r = it.unintern(sym, pack)?;
     Ok(bool_val(it, r))
 }
 

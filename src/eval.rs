@@ -1356,4 +1356,20 @@ mod tests {
         );
         assert_eq!(run("(error \"boom\" 7) (+ 1 1)"), "<boom> 2");
     }
+    #[test]
+    fn latin1_characters() {
+        use crate::io::{latin1, utf8};
+        use crate::reader::{to_lower, to_upper};
+        assert_eq!(latin1("això €".as_bytes()), b"aix\xf2 ?");
+        assert_eq!(latin1(b"\xe0 Latin-1 file"), b"\xe0 Latin-1 file");
+        assert_eq!(utf8(b"\xc9s"), "És");
+        assert_eq!((to_upper(0xe0), to_lower(0xc9)), (0xc0, 0xe9));
+        assert_eq!(
+            (to_upper(0xf7), to_upper(0xdf), to_lower(0xd7)),
+            (0xf7, 0xdf, 0xd7)
+        );
+        let mut s = latin1("ÀNGEL més".as_bytes());
+        crate::builtins::string::convert_case(&mut s, b'C');
+        assert_eq!(utf8(&s), "Àngel Més");
+    }
 }

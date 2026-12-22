@@ -32,7 +32,7 @@ impl Interp {
     pub fn err_print(&mut self, hdr: &str, cmsg: Option<&str>, msg: &str, arg: Option<Value>) {
         let s = self.std_stream("*ERROR-OUTPUT*");
         self.fresh_line(s);
-        let mut out = format!("{hdr}: {msg}").into_bytes();
+        let mut out = crate::io::latin1(format!("{hdr}: {msg}").as_bytes());
         if let Some(arg) = arg {
             out.extend_from_slice(b" - ");
             match self.print_to_vec(arg, true) {
@@ -42,7 +42,9 @@ impl Interp {
         }
         out.push(b'\n');
         if let Some(c) = cmsg {
-            out.extend_from_slice(format!("if continued: {c}\n").as_bytes());
+            out.extend_from_slice(&crate::io::latin1(
+                format!("if continued: {c}\n").as_bytes(),
+            ));
         }
         self.put(s, &out);
     }
@@ -216,7 +218,7 @@ fn message(it: &mut Interp, args: &[Value]) -> LResult<String> {
     let mut fargs = vec![Value::Nil];
     fargs.extend_from_slice(args);
     let s = crate::format::format(it, &fargs)?;
-    Ok(String::from_utf8_lossy(&crate::builtins::string_arg(it, s)?).into_owned())
+    Ok(crate::io::utf8(&crate::builtins::string_arg(it, s)?))
 }
 
 /// C `xerror`: `(error fmt &rest args)`.

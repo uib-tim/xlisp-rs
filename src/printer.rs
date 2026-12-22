@@ -3,7 +3,7 @@
 use crate::builtins::{Kind, TABLE};
 use crate::interp::Interp;
 use crate::io::Stream;
-use crate::reader::{is_lower, is_upper};
+use crate::reader::{is_lower, is_upper, to_lower, to_upper};
 use crate::symbol::Found;
 use crate::value::{LResult, Obj, Value, address};
 
@@ -178,7 +178,7 @@ impl Interp {
                     Stream::Pipe(p) => {
                         let dir = if p.input.is_some() { "Input" } else { "Output" };
                         let s = format!("#<Character-{dir}-Stream 3:\"{}\">", p.name);
-                        return out.extend_from_slice(s.as_bytes());
+                        return out.extend_from_slice(&crate::io::latin1(s.as_bytes()));
                     }
                     // C FILETABLE format; ponytail: slot number is always 3 (C: filetab index + 1).
                     Stream::Disk(d) => {
@@ -194,7 +194,7 @@ impl Interp {
                             }
                         };
                         let s = format!("#<{kind}-{dir} 3:\"{}\">", d.name);
-                        return out.extend_from_slice(s.as_bytes());
+                        return out.extend_from_slice(&crate::io::latin1(s.as_bytes()));
                     }
                 };
                 out.extend_from_slice(format!("#<{tag}: #{:x}>", address(v)).as_bytes());
@@ -338,22 +338,18 @@ impl Interp {
             }
             out.push(if capitalize {
                 let r = if word_start {
-                    if is_lower(c) && up {
-                        c.to_ascii_uppercase()
-                    } else {
-                        c
-                    }
+                    if is_lower(c) && up { to_upper(c) } else { c }
                 } else if is_upper(c) && low {
-                    c.to_ascii_lowercase()
+                    to_lower(c)
                 } else {
                     c
                 };
                 word_start = !is_lower(c) && !is_upper(c);
                 r
             } else if is_upper(c) && low {
-                c.to_ascii_lowercase()
+                to_lower(c)
             } else if is_lower(c) && up {
-                c.to_ascii_uppercase()
+                to_upper(c)
             } else {
                 c
             });
