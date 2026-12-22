@@ -5,7 +5,8 @@
 (format t "XLISP-PLUS ~d.~2,'0d contains contributed code by:
 Tom Almy, Mikael Pettersson, Neal Holtz, Johnny Greenblatt, Ken Whedbee,
 Blake McBride, Pete Yadlowsky, Hume Smith, and Richard Zidlicky.
-Portions copyright (c) 1988, Luke Tierney.\n" (car version) (cdr version))
+Portions copyright (c) 1988, Luke Tierney.
+Rust port by Miquel A. Cabot (Universitat de les Illes Balears).\n" (car version) (cdr version))
 
 ;; Features feature -- first thing we need to know is if we have packages
 (setq *features* nil)

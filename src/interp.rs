@@ -220,7 +220,11 @@ impl Interp {
         it.init_random();
         crate::os::init_clock();
         // C `xlinit`: other constants.
-        let version = it.cons(Value::Fixnum(3), Value::Fixnum(5));
+        // VERSION follows the xlisp-rs version in Cargo.toml (C: 3.05), so init.lsp
+        // prints e.g. "XLISP-PLUS 4.00" and adds the feature :V400.
+        let major = env!("CARGO_PKG_VERSION_MAJOR").parse().unwrap_or(0);
+        let minor = env!("CARGO_PKG_VERSION_MINOR").parse().unwrap_or(0);
+        let version = it.cons(Value::Fixnum(major), Value::Fixnum(minor));
         for (name, v) in [
             (
                 "INTERNAL-TIME-UNITS-PER-SECOND",
