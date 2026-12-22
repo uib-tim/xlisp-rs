@@ -29,6 +29,10 @@ For an assignment, put the forbidden forms in the project's `.vscode/settings.js
 
 The same check runs on the command line: `xlisp --lint --forbid=setq,loop file.lsp`.
 
+## Install
+
+Download [`xlisp-vscode.vsix`](https://github.com/uib-tim/xlisp-rs/releases/latest/download/xlisp-vscode.vsix) and run `code --install-extension xlisp-vscode.vsix`, or in VS Code: Extensions view → `…` → **Install from VSIX…**.
+
 ## Requirements
 
 The `xlisp` interpreter (a version with `--lint` for linting), from [xlisp-rs](https://github.com/uib-tim/xlisp-rs#install). If it is not on the `PATH`, set `xlisp.path` to its full path.
@@ -37,8 +41,8 @@ The `xlisp` interpreter (a version with `--lint` for linting), from [xlisp-rs](h
 
 ```sh
 npm test           # checks the form scanner and the glossary parser
-npm run package    # makes xlisp-0.4.0.vsix (copies glos.txt and LICENSE from the repository)
-code --install-extension xlisp-0.4.0.vsix
+npm run package    # makes xlisp-vscode.vsix (copies glos.txt and LICENSE from the repository)
+code --install-extension xlisp-vscode.vsix
 ```
 
 To try it without packaging, open this folder in VS Code and press `F5`.
