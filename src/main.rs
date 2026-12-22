@@ -10,6 +10,7 @@ mod graphics;
 mod image;
 mod interp;
 mod io;
+mod lint;
 mod number;
 mod object;
 mod os;
@@ -47,6 +48,10 @@ struct Options {
     /// Workspace restored at startup: `xlisp.wks`, `-wname`, none with `-w`.
     workspace: Option<String>,
     files: Vec<String>,
+    /// `--lint`: check the files instead of loading them (lint.rs).
+    lint: bool,
+    /// `--forbid=a,b`: forms the lint reports as not allowed.
+    forbid: Vec<String>,
 }
 
 fn options(args: &[String]) -> Result<Options, i32> {
@@ -56,8 +61,22 @@ fn options(args: &[String]) -> Result<Options, i32> {
         transcript: None,
         workspace: Some("xlisp.wks".into()),
         files: Vec::new(),
+        lint: false,
+        forbid: Vec::new(),
     };
     for a in &args[1..] {
+        if a == "--lint" {
+            o.lint = true;
+            continue;
+        }
+        if let Some(list) = a.strip_prefix("--forbid=") {
+            o.forbid = list
+                .split(',')
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .collect();
+            continue;
+        }
         let Some(switch) = a.strip_prefix('-') else {
             o.files.push(a.clone());
             continue;
@@ -75,6 +94,7 @@ fn options(args: &[String]) -> Result<Options, i32> {
                      \t-b\tBatch mode (non-interactive)\n\
                      \t-w\tDon't restore from xlisp.wks\n\
                      \t-wfname\tRestore from fname\n\
+                     \t--lint [--forbid=a,b] fname...\tCheck files (lint.rs)\n\
                      \tfname\tLoad file fname"
                 );
                 return Err(1);
@@ -97,7 +117,7 @@ fn run(
     let mut it = Interp::new();
     it.gfx.tx = Some(frames);
     it.gfx.keys = Some(keys);
-    if it.stdin_tty {
+    if it.stdin_tty && !opts.lint {
         eprintln!("XLISP-PLUS version {}", env!("CARGO_PKG_VERSION"));
     }
 
@@ -124,6 +144,19 @@ fn run(
     let line = it.list(&line);
     let cl = it.enter("*COMMAND-LINE*");
     it.set_value(cl, line);
+    if opts.lint {
+        // init.lsp without its banner, then only the lint output.
+        let so = it.enter("*STANDARD-OUTPUT*");
+        let out = it.value(so);
+        let quiet = it.make_ustream(b"");
+        it.set_value(so, quiet);
+        if !restored {
+            let r = it.load("init.lsp", false, false);
+            toplevel_error(&mut it, r);
+        }
+        it.set_value(so, out);
+        return lint::run(&mut it, &opts.files, &opts.forbid);
+    }
     if !restored {
         // C: an error during startup goes to the top level (or the break loop).
         let r = it.load("init.lsp", true, false);

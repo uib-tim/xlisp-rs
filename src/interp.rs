@@ -149,6 +149,8 @@ pub struct Interp {
     pub gfx: crate::graphics::Graphics,
     /// Directory of the file being LOADed, searched for nested LOADs (not in C).
     pub load_dir: Option<std::path::PathBuf>,
+    /// Set while `xlisp --lint` reads a file: where its lists start (lint.rs).
+    pub lint: Option<crate::lint::Positions>,
     /// C `gccalls`, and `anodes` (only reported by ROOM).
     pub gc_count: i64,
     pub alloc_nodes: i64,
@@ -197,6 +199,7 @@ impl Interp {
             read_pw: false,
             gfx: Default::default(),
             load_dir: None,
+            lint: None,
             debug_level: 0,
             pending_image: None,
             transcript: None,

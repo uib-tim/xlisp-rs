@@ -472,13 +472,17 @@ impl Interp {
 
     /// C `plist`: the rest of a list after `(`.
     fn plist(&mut self, inp: Value) -> LResult {
+        let start = self.lint_offset(inp);
         // The list hangs from a rooted anchor cell: read macros may run Lisp code.
         let anchor = self.cons(Value::Nil, Value::Nil);
         let sp = self.stack.len();
         self.stack.push(anchor);
         let r = self.plist_into(inp, anchor);
         self.stack.truncate(sp);
-        r.map(|_| self.cdr(anchor))
+        r?;
+        let list = self.cdr(anchor);
+        self.lint_mark(list, start);
+        Ok(list)
     }
 
     fn plist_into(&mut self, inp: Value, anchor: Value) -> LResult<()> {
