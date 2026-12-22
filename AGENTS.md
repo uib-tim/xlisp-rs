@@ -12,7 +12,7 @@ and passes the original regression tests in `req/lsp/verify/`.
 | Path | What it is | Rule |
 |------|-----------|------|
 | `src_c/sources/` | Original C sources (~45k lines). **The behavioural spec.** | Read-only reference. Never edit. |
-| `req/lsp/` | Lisp runtime files (`init.lsp`, `common.lsp`, `pp.lsp`, `loop.lsp`, ...) and examples | Read-only. The interpreter must load them as-is. |
+| `req/lsp/` | Lisp runtime files (`init.lsp`, `common.lsp`, `pp.lsp`, `loop.lsp`, ...) and examples | Read-only. The interpreter must load them as-is. Only exception: the Rust port credit line in `init.lsp`. |
 | `req/lsp/verify/` | Original regression suite (`verall.lsp`, `verseq.lsp`, `formattest.lsp`, ...) | Primary acceptance tests. |
 | `xlisp_euler/` | Project Euler solutions; exercise bignums, packages, `require` | Secondary acceptance / perf tests. |
 | `doc/XLISPPLUS3.pdf` | User manual (language reference) | Source of truth for documented behaviour. |
