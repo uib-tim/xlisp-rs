@@ -315,7 +315,7 @@ impl Graphics {
         for (i, &c) in s.iter().enumerate() {
             if !self.xor {
                 let left = self.x + i as i64 * cw;
-                for py in self.y - 11 * k..self.y - 11 * k + ch {
+                for py in self.y - 12 * k..self.y - 12 * k + ch {
                     for px in left..left + cw {
                         self.plot(px, py, self.bg);
                     }
@@ -331,7 +331,7 @@ impl Graphics {
                     if bits & (1 << col) != 0 {
                         for dy in 0..k {
                             for dx in 0..k + self.bold as i64 {
-                                let py = self.y - 7 * k + row as i64 * k + dy;
+                                let py = self.y - 8 * k + row as i64 * k + dy;
                                 self.plot(left + col * k + dx, py, self.fg);
                             }
                         }
@@ -371,7 +371,16 @@ impl Graphics {
             b'\n' => {
                 self.flush_text();
                 self.x = 0;
-                self.y = (self.y + self.metrics().1).min(self.h as i64 - 1);
+                self.y += self.metrics().1;
+                if self.y > self.h as i64 {
+                    // C stays on the last line, writing over it; we scroll the
+                    // picture up, as the Windows console does, so all text shows.
+                    let up = ((self.y - self.h as i64) as usize).min(self.h) * self.w;
+                    self.buf.copy_within(up.., 0);
+                    let n = self.buf.len();
+                    self.buf[n - up..].fill(self.bg);
+                    self.y = self.h as i64;
+                }
             }
             _ => self.text.push(c),
         }
@@ -769,5 +778,12 @@ mod tests {
         }
         assert!(g.buf[43 * 320 + 200..51 * 320].contains(&0xffffff));
         assert_eq!((g.x, g.y), (0, 65));
+        // A new line past the bottom scrolls the picture up one line.
+        g.y = 200;
+        g.buf[199 * 320] = PALETTE[4];
+        g.putc(b'\n');
+        assert_eq!(g.y, 200);
+        assert_eq!(g.buf[184 * 320], PALETTE[4]);
+        assert_eq!(g.buf[199 * 320], g.bg);
     }
 }
