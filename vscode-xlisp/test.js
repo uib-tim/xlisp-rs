@@ -18,6 +18,7 @@ const g = loadGlossary(path.join(__dirname, '..', 'req', 'lsp', 'glos.txt'));
 assert.strictEqual(g.get('car').sig, '(car <expr>)');
 assert.match(g.get('defmacro').doc, /DEFINE A MACRO/);
 assert.match(g.get('nil').doc, /empty list/);
+assert.match(g.get('+').sig, /^\(\+ /); // the function, not the REPL variable
 assert.ok(g.size > 400, `${g.size} entries`);
 console.log(`ok (${g.size} glossary entries)`);
 

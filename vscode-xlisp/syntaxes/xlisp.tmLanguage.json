@@ -3,22 +3,52 @@
   "name": "XLISP-PLUS",
   "scopeName": "source.xlisp",
   "patterns": [
-    { "include": "#comment" },
-    { "include": "#string" },
-    { "include": "#character" },
-    { "include": "#definition" },
-    { "include": "#special-form" },
-    { "include": "#number" },
-    { "include": "#constant" },
-    { "include": "#keyword-symbol" },
-    { "include": "#global" },
-    { "include": "#quote" }
+    {
+      "include": "#comment"
+    },
+    {
+      "include": "#string"
+    },
+    {
+      "include": "#character"
+    },
+    {
+      "include": "#definition"
+    },
+    {
+      "include": "#special-form"
+    },
+    {
+      "include": "#builtin"
+    },
+    {
+      "include": "#number"
+    },
+    {
+      "include": "#constant"
+    },
+    {
+      "include": "#keyword-symbol"
+    },
+    {
+      "include": "#global"
+    },
+    {
+      "include": "#quote"
+    }
   ],
   "repository": {
     "comment": {
       "patterns": [
-        { "name": "comment.line.semicolon.xlisp", "match": ";.*$" },
-        { "name": "comment.block.xlisp", "begin": "#\\|", "end": "\\|#" }
+        {
+          "name": "comment.line.semicolon.xlisp",
+          "match": ";.*$"
+        },
+        {
+          "name": "comment.block.xlisp",
+          "begin": "#\\|",
+          "end": "\\|#"
+        }
       ]
     },
     "string": {
@@ -26,8 +56,14 @@
       "begin": "\"",
       "end": "\"",
       "patterns": [
-        { "name": "constant.character.escape.xlisp", "match": "\\\\." },
-        { "name": "constant.other.placeholder.xlisp", "match": "~[0-9,'@:]*[a-zA-Z%&|~^*?()\\[\\];{}<>]" }
+        {
+          "name": "constant.character.escape.xlisp",
+          "match": "\\\\."
+        },
+        {
+          "name": "constant.other.placeholder.xlisp",
+          "match": "~[0-9,'@:]*[a-zA-Z%&|~^*?()\\[\\];{}<>]"
+        }
       ]
     },
     "character": {
@@ -37,8 +73,12 @@
     "definition": {
       "match": "(?<=\\()(?i:(defun|defmacro|defmethod|defstruct|defclass|defvar|defparameter|defconstant|defsetf|deftype|defpackage))\\s+([^\\s()]+)",
       "captures": {
-        "1": { "name": "keyword.control.definition.xlisp" },
-        "2": { "name": "entity.name.function.xlisp" }
+        "1": {
+          "name": "keyword.control.definition.xlisp"
+        },
+        "2": {
+          "name": "entity.name.function.xlisp"
+        }
       }
     },
     "special-form": {
@@ -64,6 +104,10 @@
     "quote": {
       "name": "keyword.operator.quote.xlisp",
       "match": "#'|'|`|,@|,"
+    },
+    "builtin": {
+      "name": "support.function.xlisp",
+      "match": "(?<=\\()(?i:read-preserving-whitespace|make-string-output-stream|get-output-stream-string|make-string-input-stream|get-internal-real-time|get-output-stream-list|with-input-from-string|get-internal-run-time|with-output-to-string|package-used-by-list|get-macro-character|multiple-value-call|set-macro-character|nstring-capitalize|array-in-bounds-p|delete-duplicates|list-all-packages|package-nicknames|remove-duplicates|string-capitalize|string-right-trim|find-all-symbols|hash-table-count|package-use-list|read-from-string|string-left-trim|with-open-stream|make-hash-table|mark-as-special|output-stream-p|package-obarray|package-valid-p|prin1-to-string|princ-to-string|string-greaterp|delete-package|input-stream-p|integer-length|rename-package|set-stack-mark|symbol-package|with-open-file|alphanumericp|byte-position|char-greaterp|deposit-field|file-position|make-sequence|nintersection|open-stream-p|untracemethod|unuse-package|alpha-char-p|apropos-list|digit-char-p|find-package|hash-table-p|intersection|make-package|package-name|reset-system|string-equal|string-lessp|symbol-plist|symbol-value|concatenate|copy-symbol|delete-file|drawellipse|file-length|find-symbol|fmakunbound|list-length|make-string|make-symbol|nsubstitute|string-trim|symbol-name|tracemethod|use-package|values-list|address-of|char-equal|char-lessp|characterp|complement|copy-alist|digit-char|float-sign|fresh-line|make-array|makunbound|mask-field|probe-file|substitute|write-byte|write-char|applyhook|byte-size|char-code|char-name|character|code-char|conjugate|constantp|copy-list|copy-tree|make-list|nth-value|peek-char|rationalp|read-byte|read-char|read-line|revappend|top-level|baktrace|char-int|clean-up|comma-at|complexp|continue|copy-seq|describe|drawrect|evalhook|flatsize|identity|imagpart|int-char|integerp|ldb-test|logcount|map-into|mismatch|nbutlast|nreverse|packagep|position|proclaim|rational|realpart|specialp|string\\/=|string<=|string>=|truename|truncate|unintern|apropos|butlast|ceiling|clrhash|complex|drawrel|dribble|fboundp|funcall|generic|get-key|gethash|inspect|logbitp|logtest|maphash|maplist|moverel|nodebug|nreconc|nsublis|numberp|objectp|pairlis|pp-file|provide|putprop|remhash|remprop|replace|require|reverse|savefun|seventh|streamp|string<|string=|string>|stringp|subsetp|symbolp|type-of|untrace|adjoin|append|arrayp|boundp|caaaar|caaadr|caadar|caaddr|cadaar|cadadr|caddar|cadddr|cdaaar|cdaadr|cdadar|cdaddr|cddaar|cddadr|cdddar|cddddr|char\\/=|char<=|char>=|classp|coerce|delete|eighth|equalp|floatp|fourth|gensym|intern|length|logeqv|mapcan|mapcar|mapcon|member|minusp|nsubst|nthcdr|nunion|pp-def|pprint|rassoc|reduce|remove|rplaca|rplacd|search|signum|strcat|string|sublis|subseq|system|terpri|values|acons|acosh|alloc|apply|asinh|assoc|atanh|break|brush|caaar|caadr|cadar|caddr|cdaar|cdadr|cddar|cdddr|char<|char=|char>|cleol|close|comma|consp|count|debug|equal|evenp|every|first|flatc|float|isqrt|list\\*|listp|merge|nconc|ninth|phase|plusp|prin1|princ|print|realp|round|sixth|sleep|subst|tailp|tenth|third|trace|typep|union|zerop|acos|aref|asin|atan|atom|byte|caar|cadr|cdar|cddr|char|cons|cosh|draw|endp|eval|exit|expt|fill|find|font|getf|glos|hash|insf|last|list|load|mapc|mapl|mode|move|null|oddp|open|peek|poke|read|remf|rest|room|save|sinh|some|sqrt|tanh|time|abs|ash|car|cdr|cis|cls|cos|dpb|elt|eql|exp|gcd|get|ins|lcm|ldb|log|map|max|min|mod|nth|rem|set|sin|tan|\\/=|<=|>=|1-|1\\+|eq|gc|pp|-|\\*|\\/|\\+|<|=|>)(?=[\\s()]|$)"
     }
   }
 }

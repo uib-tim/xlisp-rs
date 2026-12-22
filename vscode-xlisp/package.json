@@ -2,7 +2,7 @@
   "name": "xlisp",
   "displayName": "XLISP-PLUS",
   "description": "XLISP-PLUS for VS Code: syntax colours, lint, run files and a REPL with the xlisp interpreter, completion and help from the XLISP-PLUS glossary.",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "publisher": "uib-tim",
   "license": "SEE LICENSE IN LICENSE",
   "repository": {
@@ -123,6 +123,12 @@
           "description": "Forms reported as not allowed, e.g. [\"setq\", \"do\", \"loop\"]. Set it per project in .vscode/settings.json."
         }
       }
-    }
+    },
+    "snippets": [
+      {
+        "language": "xlisp",
+        "path": "./snippets/xlisp.json"
+      }
+    ]
   }
 }

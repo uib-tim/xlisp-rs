@@ -53,7 +53,10 @@ function loadGlossary(file) {
     const doc = [...sigs, ...body].join('\n');
     for (const s of sigs) {
       const name = s.match(head)[1].toLowerCase();
-      if (!entries.has(name)) entries.set(name, { sig: s.split(/\s{2,}/)[0], doc });
+      // A function wins over a variable of the same name (+ and the REPL's +).
+      if (!entries.has(name) || entries.get(name).sig.startsWith('.')) {
+        entries.set(name, { sig: s.split(/\s{2,}/)[0], doc });
+      }
     }
   }
   return entries;
