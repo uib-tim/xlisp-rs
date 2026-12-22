@@ -1,0 +1,114 @@
+{
+  "name": "xlisp",
+  "displayName": "XLISP-PLUS",
+  "description": "XLISP-PLUS for VS Code: syntax colours, run files and a REPL with the xlisp interpreter, completion and help from the XLISP-PLUS glossary.",
+  "version": "0.1.0",
+  "publisher": "uib-tim",
+  "license": "SEE LICENSE IN LICENSE",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/uib-tim/xlisp-rs",
+    "directory": "vscode-xlisp"
+  },
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "keywords": [
+    "lisp",
+    "xlisp",
+    "xlisp-plus"
+  ],
+  "main": "./extension.js",
+  "scripts": {
+    "test": "node test.js",
+    "vscode:prepublish": "node -e \"const fs=require('fs');fs.copyFileSync('../req/lsp/glos.txt','glos.txt');fs.copyFileSync('../LICENSE','LICENSE')\"",
+    "package": "npx --yes @vscode/vsce package"
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "xlisp",
+        "aliases": [
+          "XLISP-PLUS",
+          "xlisp"
+        ],
+        "extensions": [
+          ".lsp"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "xlisp",
+        "scopeName": "source.xlisp",
+        "path": "./syntaxes/xlisp.tmLanguage.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "xlisp.runFile",
+        "title": "Run File",
+        "category": "XLISP",
+        "icon": "$(play)"
+      },
+      {
+        "command": "xlisp.startRepl",
+        "title": "Start REPL",
+        "category": "XLISP"
+      },
+      {
+        "command": "xlisp.sendToRepl",
+        "title": "Send Selection or Form to REPL",
+        "category": "XLISP"
+      }
+    ],
+    "menus": {
+      "editor/title/run": [
+        {
+          "command": "xlisp.runFile",
+          "when": "resourceLangId == xlisp"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "xlisp.sendToRepl",
+          "when": "editorLangId == xlisp",
+          "group": "xlisp"
+        },
+        {
+          "command": "xlisp.runFile",
+          "when": "editorLangId == xlisp",
+          "group": "xlisp"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "xlisp.sendToRepl",
+        "key": "ctrl+enter",
+        "mac": "cmd+enter",
+        "when": "editorTextFocus && editorLangId == xlisp"
+      },
+      {
+        "command": "xlisp.runFile",
+        "key": "ctrl+shift+enter",
+        "mac": "cmd+shift+enter",
+        "when": "editorTextFocus && editorLangId == xlisp"
+      }
+    ],
+    "configuration": {
+      "title": "XLISP-PLUS",
+      "properties": {
+        "xlisp.path": {
+          "type": "string",
+          "default": "xlisp",
+          "description": "The xlisp interpreter: a command on the PATH or a full path."
+        }
+      }
+    }
+  }
+}

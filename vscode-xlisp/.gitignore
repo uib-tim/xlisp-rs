@@ -1,0 +1,5 @@
+# Copied from the repository when packaging (npm run package).
+glos.txt
+LICENSE
+*.vsix
+node_modules/

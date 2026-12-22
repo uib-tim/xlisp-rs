@@ -1,0 +1,69 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "XLISP-PLUS",
+  "scopeName": "source.xlisp",
+  "patterns": [
+    { "include": "#comment" },
+    { "include": "#string" },
+    { "include": "#character" },
+    { "include": "#definition" },
+    { "include": "#special-form" },
+    { "include": "#number" },
+    { "include": "#constant" },
+    { "include": "#keyword-symbol" },
+    { "include": "#global" },
+    { "include": "#quote" }
+  ],
+  "repository": {
+    "comment": {
+      "patterns": [
+        { "name": "comment.line.semicolon.xlisp", "match": ";.*$" },
+        { "name": "comment.block.xlisp", "begin": "#\\|", "end": "\\|#" }
+      ]
+    },
+    "string": {
+      "name": "string.quoted.double.xlisp",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        { "name": "constant.character.escape.xlisp", "match": "\\\\." },
+        { "name": "constant.other.placeholder.xlisp", "match": "~[0-9,'@:]*[a-zA-Z%&|~^*?()\\[\\];{}<>]" }
+      ]
+    },
+    "character": {
+      "name": "constant.character.xlisp",
+      "match": "#\\\\(?:[A-Za-z][A-Za-z0-9-]+|.)"
+    },
+    "definition": {
+      "match": "(?<=\\()(?i:(defun|defmacro|defmethod|defstruct|defclass|defvar|defparameter|defconstant|defsetf|deftype|defpackage))\\s+([^\\s()]+)",
+      "captures": {
+        "1": { "name": "keyword.control.definition.xlisp" },
+        "2": { "name": "entity.name.function.xlisp" }
+      }
+    },
+    "special-form": {
+      "name": "keyword.control.xlisp",
+      "match": "(?<=\\()(?i:let\\*?|lambda|cond|if|when|unless|case|ecase|typecase|etypecase|and|or|not|progn|prog1|prog2|progv|prog\\*?|setq|setf|psetq|psetf|incf|decf|push|pop|do\\*?|dolist|dotimes|loop|return|return-from|block|tagbody|go|catch|throw|unwind-protect|errset|flet|labels|macrolet|function|quote|multiple-value-bind|multiple-value-setq|multiple-value-list|multiple-value-prog1|the|declare|locally|eval-when|in-package|send|send-super|assert|check-type)(?=[\\s()]|$)"
+    },
+    "number": {
+      "name": "constant.numeric.xlisp",
+      "match": "(?<=^|[\\s()'`,])(?:#[xX][0-9a-fA-F]+|#[oO][0-7]+|#[bB][01]+|[+-]?[0-9]+(?:/[0-9]+|\\.[0-9]*(?:[eEdDfFsSlL][+-]?[0-9]+)?|[eEdDfFsSlL][+-]?[0-9]+)?|[+-]?\\.[0-9]+(?:[eEdDfFsSlL][+-]?[0-9]+)?)(?=$|[\\s()])"
+    },
+    "constant": {
+      "name": "constant.language.xlisp",
+      "match": "(?<=^|[\\s()'`,])(?i:nil|t)(?=$|[\\s()])"
+    },
+    "keyword-symbol": {
+      "name": "constant.other.symbol.keyword.xlisp",
+      "match": "(?<=^|[\\s()'`,]):[^\\s()\"';]+"
+    },
+    "global": {
+      "name": "variable.other.global.xlisp",
+      "match": "(?<=^|[\\s()'`,])\\*[^\\s()\"';]+\\*(?=$|[\\s()])"
+    },
+    "quote": {
+      "name": "keyword.operator.quote.xlisp",
+      "match": "#'|'|`|,@|,"
+    }
+  }
+}
