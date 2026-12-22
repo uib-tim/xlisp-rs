@@ -116,3 +116,17 @@ fn save_and_restore() {
         "{out}"
     );
 }
+
+/// LOAD also searches the directory of the file being loaded (not in C).
+#[test]
+fn load_relative_to_loading_file() {
+    let dir = std::env::temp_dir().join(format!("xlisp-load-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("lib")).unwrap();
+    std::fs::write(dir.join("main.lsp"), "(load \"lib/a.lsp\")\n").unwrap();
+    std::fs::write(dir.join("lib/a.lsp"), "(load \"b\")\n").unwrap();
+    std::fs::write(dir.join("lib/b.lsp"), "(setq loaded-b 42)\n").unwrap();
+    let main = dir.join("main.lsp");
+    let out = run_args(None, &[main.to_str().unwrap()], "loaded-b\n");
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(out.contains("42\n") && !out.contains("error:"), "{out}");
+}
