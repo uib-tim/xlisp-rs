@@ -76,6 +76,10 @@ struct Linter {
     visited: HashSet<PathBuf>,
     pos: HashMap<Ref, usize>,
     diags: Vec<(usize, bool, String)>,
+    /// Argument counts of the built-in functions, from the glossary.
+    builtins: HashMap<Vec<u8>, Arity>,
+    /// The file being reported (Latin-1).
+    text: Vec<u8>,
 }
 
 /// Lint `files`; returns the exit code (1 if there were errors).
@@ -88,6 +92,7 @@ pub fn run(it: &mut Interp, files: &[String], forbid: &[String]) -> i32 {
     it.set_value(be, Value::Nil);
     let mut errors = false;
     let library = library();
+    let builtins = glossary_arities();
     for f in files {
         let mut l = Linter {
             forbid: forbid
@@ -100,6 +105,8 @@ pub fn run(it: &mut Interp, files: &[String], forbid: &[String]) -> i32 {
             visited: HashSet::new(),
             pos: HashMap::new(),
             diags: Vec::new(),
+            builtins: builtins.clone(),
+            text: Vec::new(),
         };
         let text = match std::fs::read(f) {
             Ok(b) => latin1(&b),
@@ -109,6 +116,7 @@ pub fn run(it: &mut Interp, files: &[String], forbid: &[String]) -> i32 {
                 continue;
             }
         };
+        l.text = text.clone();
         l.file(it, &text, Path::new(f));
         l.diags.sort_by_key(|d| d.0);
         for (off, error, msg) in &l.diags {
@@ -451,7 +459,12 @@ impl Linter {
                 self.forms(it, args, off, sc);
             }
             F::Special => self.special(it, &name, args, off, sc),
-            F::Other => self.forms(it, args, off, sc),
+            F::Other => {
+                if let Some(&ar) = self.builtins.get(&name) {
+                    self.arity(off, &lname, ar, nargs);
+                }
+                self.forms(it, args, off, sc)
+            }
             F::Unbound => {
                 match head {
                     Value::Obj(r) if self.funs.contains_key(&r) => {
@@ -508,7 +521,8 @@ impl Linter {
             || matches!(v, Value::Obj(r) if self.known.contains(&r));
         if !known {
             let name = utf8(it.symbol_name(v)).to_lowercase();
-            self.warn(off, format!("undefined variable {name}"));
+            let at = find_symbol(&self.text, off, it.symbol_name(v)).unwrap_or(off);
+            self.warn(at, format!("undefined variable {name}"));
         }
     }
 
@@ -746,4 +760,109 @@ fn expects(min: usize, max: Option<usize>) -> String {
         Some(m) => format!("{min} to {m}"),
         None => format!("at least {min}"),
     }
+}
+
+/// Where the symbol `name` (upper case) is first written at or after `off`,
+/// outside strings and comments; None if not found.
+fn find_symbol(text: &[u8], off: usize, name: &[u8]) -> Option<usize> {
+    let delim = |c: u8| c.is_ascii_whitespace() || b"()'`,\";|".contains(&c);
+    let mut i = off;
+    while i < text.len() {
+        match text[i] {
+            b';' => {
+                i += text[i..].iter().position(|&c| c == b'\n')?;
+            }
+            b'"' => {
+                i += 1;
+                while i < text.len() && text[i] != b'"' {
+                    i += if text[i] == b'\\' { 2 } else { 1 };
+                }
+                i += 1;
+            }
+            c if delim(c) => i += 1,
+            _ => {
+                let end = text[i..]
+                    .iter()
+                    .position(|&c| delim(c))
+                    .map_or(text.len(), |n| i + n);
+                if text[i..end].eq_ignore_ascii_case(name) {
+                    return Some(i);
+                }
+                i = end;
+            }
+        }
+    }
+    None
+}
+
+/// Argument counts of the functions documented in the glossary, from their
+/// signatures: `<x>` is required, `[...]` optional, `<x>...` and `&key`
+/// any number more. Names with several signatures get the loosest count.
+fn glossary_arities() -> HashMap<Vec<u8>, Arity> {
+    let mut map: HashMap<Vec<u8>, Arity> = HashMap::new();
+    let text = include_str!("../req/lsp/glos.txt");
+    for line in text.lines().filter(|l| l.starts_with('(')) {
+        // The signature ends at the `)` that closes the first `(`.
+        let mut depth = 0;
+        let Some(end) = line.find(|c| {
+            depth += match c {
+                '(' => 1,
+                ')' => -1,
+                _ => 0,
+            };
+            depth == 0
+        }) else {
+            continue;
+        };
+        let sig = &line[1..end];
+        let (name, rest) = sig.split_once(' ').unwrap_or((sig, ""));
+        let (mut min, mut max, mut brackets, mut braces) = (0, Some(0), 0, 0);
+        let mut optional = false;
+        let mut chars = rest.char_indices().peekable();
+        while let Some((i, c)) = chars.next() {
+            match c {
+                '[' => brackets += 1,
+                ']' => brackets -= 1,
+                // `{<x>}`: any number; a bare `:key` is a keyword argument.
+                '{' => (braces, max) = (braces + 1, None),
+                '}' => braces -= 1,
+                ':' => max = None,
+                '&' if rest[i..].starts_with("&optional") => optional = true,
+                '&' => max = None,
+                '.' if rest[i..].starts_with("...") => {
+                    max = None;
+                    chars.nth(1);
+                }
+                '<' => {
+                    while chars.next_if(|&(_, c)| c != '>').is_some() {}
+                    chars.next();
+                    let dots = rest[i..]
+                        .find('>')
+                        .is_some_and(|j| rest[i + j + 1..].starts_with("..."));
+                    if dots || braces > 0 {
+                        continue; // any number: counted by the dots or the braces
+                    }
+                    if brackets == 0 && !optional {
+                        min += 1;
+                    }
+                    max = max.map(|m| m + 1);
+                }
+                _ => {}
+            }
+        }
+        // The glossary is wrong here: VALUES takes any number, the divisor is optional.
+        (min, max) = match name {
+            "values" => (0, None),
+            "truncate" | "round" | "floor" | "ceiling" => (1, Some(2)),
+            _ => (min, max),
+        };
+        let name = name.to_ascii_uppercase().into_bytes();
+        map.entry(name)
+            .and_modify(|(lo, hi)| {
+                *lo = (*lo).min(min);
+                *hi = hi.zip(max).map(|(a, b)| a.max(b));
+            })
+            .or_insert((min, max));
+    }
+    map
 }
