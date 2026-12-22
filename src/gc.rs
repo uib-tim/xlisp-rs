@@ -25,6 +25,9 @@ impl Interp {
         if self.gc_stress || self.heap.allocated >= self.gc_threshold {
             self.collect()?;
         }
+        if self.gfx.dirty {
+            self.gfx.tick();
+        }
         Ok(())
     }
 
