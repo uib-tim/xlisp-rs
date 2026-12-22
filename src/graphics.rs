@@ -294,33 +294,33 @@ impl Graphics {
 /// No window is opened until the first frame; one closed by the user comes
 /// back with the next.
 pub fn window_loop(rx: Receiver<Frame>) {
-    let mut win: Option<(minifb::Window, usize, usize)> = None;
+    let mut win: Option<minifb::Window> = None;
+    let mut last: Option<Frame> = None;
     loop {
         let msg = match &win {
             Some(_) => rx.recv_timeout(Duration::from_millis(16)),
             None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
         };
-        let frame = match msg {
+        match msg {
             // Only the newest frame matters.
-            Ok(f) => Some(rx.try_iter().last().unwrap_or(f)),
-            Err(RecvTimeoutError::Timeout) => None,
+            Ok(f) => {
+                let f = rx.try_iter().last().unwrap_or(f);
+                if last.as_ref().is_none_or(|l| (l.1, l.2) != (f.1, f.2)) {
+                    drop(win.take()); // close the old window before opening one of the new size
+                    let opts = minifb::WindowOptions::default();
+                    win = minifb::Window::new("XLISP-PLUS Graphics", f.1, f.2, opts).ok();
+                }
+                last = Some(f);
+            }
+            Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
-        };
-        if let Some((buf, w, h)) = frame {
-            if !matches!(&win, Some((_, ww, wh)) if (*ww, *wh) == (w, h)) {
-                let opts = minifb::WindowOptions::default();
-                win = minifb::Window::new("XLISP-PLUS Graphics", w, h, opts)
-                    .ok()
-                    .map(|wi| (wi, w, h));
-            }
-            if let Some((wi, ..)) = &mut win {
-                let _ = wi.update_with_buffer(&buf, w, h);
-            }
-        } else if let Some((wi, ..)) = &mut win {
-            wi.update();
         }
-        if win.as_ref().is_some_and(|(wi, ..)| !wi.is_open()) {
-            win = None;
+        // The whole buffer every tick: macOS may drop the first one sent to a new window.
+        if let (Some(wi), Some((buf, w, h))) = (&mut win, &last) {
+            let _ = wi.update_with_buffer(buf, *w, *h);
+        }
+        if win.as_ref().is_some_and(|wi| !wi.is_open()) {
+            (win, last) = (None, None);
         }
     }
 }
@@ -425,8 +425,11 @@ pub fn mode(it: &mut Interp, args: &[Value]) -> LResult {
 /// `(color v)` (PC colour: foreground v&15, background bits 4-6 and 8, XOR
 /// bit 7), `(color r g b)` or `(color r g b r2 g2 b2)` (with background);
 /// r+256 draws in XOR.
+/// Before MODE it only sets the colours (C fails), so MODE opens the window once.
 pub fn color(it: &mut Interp, args: &[Value]) -> LResult {
-    it.gfx.mode_check();
+    if it.gfx.init {
+        it.gfx.mode_check();
+    }
     let mut a = Args::new(args);
     let first = a.next()?;
     let v = fixnum_arg(first)?;
