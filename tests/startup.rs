@@ -156,7 +156,7 @@ fn lint_reports_findings() {
     let file = dir.join("main.lsp");
     std::fs::write(
         &file,
-        "(load \"lib\")\n(defun f (x)\n  (setq y (helper x))\n  (dolist (e x) (print e))\n  (foo x))\n(print 1\n",
+        "(load \"lib\")\n(defun f (x)\n  (setq y (helper x))\n  (dolist (e x) (print e))\n  (foo (car x x)))\n(print 1\n",
     )
     .unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_xlisp"))
@@ -174,9 +174,10 @@ fn lint_reports_findings() {
         lines,
         [
             "3:3: error: setq is not allowed",
-            "3:3: warning: undefined variable y",
+            "3:9: warning: undefined variable y",
             "3:11: warning: too few arguments to helper: 1, expects 2",
             "5:3: warning: undefined function foo",
+            "5:8: warning: too many arguments to car: 2, expects 1",
             "6:1: error: this expression is not closed: missing ')' or '\"'",
         ],
         "{text}"
