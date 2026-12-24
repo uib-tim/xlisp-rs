@@ -1000,7 +1000,11 @@ pub fn phase(it: &mut Interp, args: &[Value]) -> LResult {
 }
 
 /// C `osrand`: Park-Miller "minimal standard" generator (Dr. Dobbs, Nov. 1985).
-fn osrand(mut seed: i64) -> i64 {
+/// The algorithm needs a seed in 1..2^31-1. C on 64-bit Unix passes larger
+/// ones (`(make-random-state t)` seeds with `HZ*time`), so RANDOM could return
+/// negative numbers. Reducing the seed keeps the C sequence for valid seeds.
+fn osrand(seed: i64) -> i64 {
+    let mut seed = seed.rem_euclid(2147483647);
     if seed == 0 {
         seed = 1;
     }
