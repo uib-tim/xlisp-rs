@@ -1309,10 +1309,11 @@ mod tests {
             run(
                 "(setq pl (list :a 1)) (setf (getf pl :b) 2) (getf pl :b) (getf pl :c 0) \
                  (setq a 1 b 2) (psetf a b b a) (list a b) (random 100) (random 100) \
-                 (random 1000 (make-random-state :data 7)) (generic '(1 . 2)) \
+                 (random 1000 (make-random-state :data 7)) \
+                 (random 8 (make-random-state :data 1798134475760)) (generic '(1 . 2)) \
                  (trace f) (untrace f) (errset (continue) nil)"
             ),
-            "(:A 1) 2 2 0 2 NIL (2 1) 7 49 649 (1 . 2) (F) NIL NIL"
+            "(:A 1) 2 2 0 2 NIL (2 1) 7 49 649 0 (1 . 2) (F) NIL NIL"
         );
     }
 
