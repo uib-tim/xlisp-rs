@@ -23,6 +23,7 @@ mod value;
 use interp::Interp;
 use value::{LResult, Unwind, Value};
 
+#[cfg(not(target_family = "wasm"))]
 fn main() {
     // The graphics window must live on the main thread (macOS).
     let (tx, rx) = std::sync::mpsc::channel();
@@ -33,6 +34,18 @@ fn main() {
         .expect("cannot start interpreter thread");
     graphics::window_loop(rx, ktx);
     let code = repl.join().unwrap_or(1);
+    use std::io::Write;
+    let _ = std::io::stdout().flush();
+    std::process::exit(code);
+}
+
+/// Browser playground (`playground/`): no threads, so no graphics window, and the
+/// interpreter runs on the main (only) thread, whose stack is set in `.cargo/config.toml`.
+#[cfg(target_family = "wasm")]
+fn main() {
+    let (frames, _) = std::sync::mpsc::channel();
+    let (_, keys) = std::sync::mpsc::channel();
+    let code = run(frames, keys);
     use std::io::Write;
     let _ = std::io::stdout().flush();
     std::process::exit(code);

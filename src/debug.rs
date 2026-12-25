@@ -76,6 +76,12 @@ impl Interp {
         if self.value(self.s.breakenable).is_nil() {
             return Unwind::Error { msg, arg };
         }
+        if msg == "evaluation stack overflow" {
+            // C `xlabort`: no break loop down here (each form in it would
+            // overflow again); back to the innermost loop.
+            self.err_print("error", None, &msg, arg);
+            return Unwind::BrkLevel;
+        }
         let sp = self.stack.len();
         self.stack.extend(arg);
         let r = self.break_loop("error", None, &msg, arg, false);

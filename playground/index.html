@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>XLISP-PLUS playground</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        font-family: system-ui, sans-serif;
+      }
+      body {
+        margin: 0;
+        height: 100vh;
+        display: flex;
+        flex-direction: column;
+      }
+      header {
+        display: flex;
+        gap: 0.5rem;
+        align-items: center;
+        padding: 0.5rem 1rem;
+        border-bottom: 1px solid #8884;
+      }
+      header h1 {
+        font-size: 1rem;
+        margin: 0 auto 0 0;
+      }
+      main {
+        flex: 1;
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        min-height: 0;
+      }
+      @media (max-width: 700px) {
+        main {
+          grid-template-columns: 1fr;
+          grid-template-rows: 1fr 1fr;
+        }
+      }
+      textarea,
+      pre {
+        margin: 0;
+        padding: 1rem;
+        font: 14px/1.4 ui-monospace, Menlo, Consolas, monospace;
+        border: 0;
+        overflow: auto;
+        tab-size: 2;
+      }
+      textarea {
+        resize: none;
+        outline: none;
+        background: transparent;
+        color: inherit;
+        border-right: 1px solid #8884;
+      }
+      pre {
+        white-space: pre-wrap;
+        background: #8881;
+      }
+      .status {
+        opacity: 0.7;
+        font-size: 0.85rem;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1><a href="../">XLISP-PLUS</a> playground</h1>
+      <span class="status" id="status" aria-live="polite"></span>
+      <button id="run" title="Ctrl+Enter">Run</button>
+      <button id="stop" disabled>Stop</button>
+    </header>
+    <main>
+      <textarea id="src" spellcheck="false" aria-label="Lisp program">
+; Each form is read and evaluated in turn, as with `xlisp < file`.
+; The files of req/lsp are built in: try (load "queens.lsp").
+
+(defun fact (n)
+  (if (= n 0) 1 (* n (fact (- n 1)))))
+
+(fact 30)
+
+(format t "~a~%" (mapcar #'fact '(1 2 3 4 5)))
+
+(mapcar (lambda (x) (* x x)) '(1 2 3 4 5))
+
+; Only init.lsp is loaded: for PUSH, DOLIST... (load "common.lsp")
+</textarea>
+      <pre id="out" aria-label="Output" aria-live="polite"></pre>
+    </main>
+    <script>
+      const $ = (id) => document.getElementById(id);
+      const MAX_OUTPUT = 1_000_000;
+      let worker = null;
+      let started = 0;
+
+      function finish(msg) {
+        $("status").textContent = msg;
+        $("run").disabled = false;
+        $("stop").disabled = true;
+      }
+
+      function stop(msg) {
+        worker?.terminate();
+        worker = null;
+        finish(msg);
+      }
+
+      function run() {
+        if (!$("stop").disabled) stop("");
+        worker ??= new Worker("worker.js");
+        worker.onmessage = ({ data }) => {
+          if (data.out !== undefined) {
+            $("out").textContent += data.out;
+            $("out").scrollTop = $("out").scrollHeight;
+            if ($("out").textContent.length > MAX_OUTPUT) stop("stopped: too much output");
+          } else {
+            finish(`done in ${((performance.now() - started) / 1000).toFixed(2)} s`);
+          }
+        };
+        worker.onerror = (e) => stop(`error: ${e.message}`);
+        $("out").textContent = "";
+        $("status").textContent = "running…";
+        $("run").disabled = true;
+        $("stop").disabled = false;
+        started = performance.now();
+        worker.postMessage($("src").value);
+      }
+
+      $("run").onclick = run;
+      $("stop").onclick = () => stop("stopped");
+      $("src").addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+          e.preventDefault();
+          run();
+        }
+      });
+    </script>
+  </body>
+</html>

@@ -1,0 +1,4 @@
+# Browser playground (playground/): the wasm build runs the interpreter on its only
+# thread, so give it a big shadow stack (default 1 MiB) for eval::MAX_DEPTH.
+[target.wasm32-wasip1]
+rustflags = ["-C", "link-arg=-zstack-size=268435456"]

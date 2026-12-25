@@ -2,7 +2,8 @@
 
 Port of **XLISP-PLUS 3.05** (Tom Almy, based on David Betz's XLISP 2.1) from C to Rust.
 Rust port by Miquel A. Cabot (Universitat de les Illes Balears).
-Targets: Windows x86_64, Linux x86_64 and aarch64, macOS Intel (x86_64), macOS Apple Silicon (aarch64).
+Targets: Windows x86_64, Linux x86_64 and aarch64, macOS Intel (x86_64), macOS Apple Silicon (aarch64),
+and the browser (`wasm32-wasip1`, for the playground on GitHub Pages, milestone 10).
 
 Goal: a single `xlisp` binary that runs the original Lisp files in `req/lsp/` **unchanged**
 and passes the original regression tests in `req/lsp/verify/`.
@@ -18,6 +19,7 @@ and passes the original regression tests in `req/lsp/verify/`.
 | `doc/XLISPPLUS3.pdf` | User manual (language reference) | Source of truth for documented behaviour. |
 | `doc/Obsolete/xlispins.doc` | Internals description of the C interpreter | Read before designing eval/GC. |
 | `src/` | Rust code | Where all new work goes. |
+| `playground/` | Browser playground (`index.html`, `worker.js`): runs the wasm build of `xlisp` | Plain HTML/JS, no build step, no npm. `xlisp.wasm` is built, never committed. |
 
 When C source and manual disagree, follow the C source (it is what the Lisp files and tests were run against) and add a comment.
 
@@ -59,6 +61,7 @@ Skip entirely: DOS/OS2/Amiga/BeOS stuff files, `gccasm.s`, makefiles, Borland/Wi
 - **Characters**: one byte each, ISO Latin-1 (C `ASCII8`+`ANSI8`; case tables in `reader.rs`). Text from or to the terminal, `LOAD` files and OS strings (file names, command line) is UTF-8, converted only at that boundary with `io::latin1`/`io::utf8`. OPEN files keep Latin-1 bytes, as in C.
 - **Text files**: ignore `\r` when reading (files may be CRLF). Path search uses the `XLPATH` environment variable, like the C version.
 - **Platform code** lives only in `os.rs` behind `cfg`. No `unsafe` outside it, and only if unavoidable.
+  The wasm build is `cfg(target_family = "wasm")` (neither `unix` nor `windows`): every `cfg(unix)`/`cfg(windows)` item needs a wasm counterpart, and the few other wasm `cfg`s (`main.rs`, `eval::MAX_DEPTH`) stay as small as possible.
 - **Dependencies**: std first. Acceptable: `num-bigint`/`num-rational`/`num-complex` for numerics, `rustyline` for line editing, `minifb` for the graphics window. Anything else needs a reason in the PR.
 - Error messages and the REPL prompt (`> `, break levels `1> `) copy the C text so the Lisp files that inspect them keep working.
 - **Console = stderr**, as in the C Unix build (`ostputc` writes fd 2): prompts, `; loading`, errors and `*TERMINAL-IO*` go to stderr. `*STANDARD-OUTPUT*` is a stdout stream only when stdout is redirected (else the console); likewise `*STANDARD-INPUT*` for stdin (`io.rs`).
@@ -69,6 +72,15 @@ Skip entirely: DOS/OS2/Amiga/BeOS stuff files, `gccasm.s`, makefiles, Borland/Wi
 cargo build --release
 cargo test                         # unit + integration tests
 cargo run --release -- req/lsp/fib.lsp
+```
+
+Playground (wasm) build, served locally:
+
+```sh
+rustup target add wasm32-wasip1
+cargo build --release --target wasm32-wasip1
+cp target/wasm32-wasip1/release/xlisp.wasm playground/
+python3 -m http.server -d playground      # http://localhost:8000
 ```
 
 Integration tests (in `tests/`) run the binary with `XLPATH=req/lsp` and:
@@ -130,6 +142,13 @@ Work in this order; each milestone ends with tests passing.
    - Drawing must be fast: refresh the window on `MODE`, on keyboard input and at the prompt, not after every primitive.
    - The window lives on the main thread (macOS requirement); the interpreter already runs on its own thread.
    Acceptance: `qt.lsp`, `turtle.lsp`, `spiro.lsp`, `qtblocks.lsp` run unchanged.
+10. Browser playground on GitHub Pages (`https://uib-tim.github.io/xlisp-rs/playground/`), in the spirit of play.rust-lang.org.
+   - The same `xlisp` binary built for `wasm32-wasip1`; no `wasm-bindgen`, no JS dependencies. `playground/worker.js` is a minimal WASI layer:
+     the program text is stdin (like `xlisp < file`), stdout/stderr go to the output pane, no files (no preopened dirs: OPEN fails, LOAD uses the embedded `req/lsp`).
+   - It runs in a Web Worker; Stop is `worker.terminate()` (there is no Ctrl+C).
+   - Recursion: wasm frames use the browser's native stack (~1 MiB in V8, no flag can grow it), so wasm has its own `eval::MAX_DEPTH` (~150 levels of Lisp recursion), calibrated in a Chrome Worker (half the stack of Node) so the Lisp error comes before the engine's; recursion outside EVAL (printing a list nested thousands deep) can still hit the engine's limit, which `worker.js` reports as "browser stack overflow". The shadow stack is set in `.cargo/config.toml`.
+   - Deploy: `.github/workflows/pages.yml` builds the Jekyll site (README) plus `xlisp.wasm` (Pages source: "GitHub Actions"). CI lints the wasm build with clippy.
+   - Phase 1 (done): editor + Run/Stop + output. Phase 2: an interactive REPL (xterm.js; blocking stdin needs `SharedArrayBuffer`, hence COOP/COEP headers, which GitHub Pages lacks: `coi-serviceworker`), and graphics drawn on a `<canvas>` from the `graphics.rs` pixel buffer.
 
 ## Licence
 

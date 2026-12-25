@@ -1,3 +1,6 @@
 /target
 
 .DS_Store
+
+# Built by .github/workflows/pages.yml (see AGENTS.md)
+/playground/xlisp.wasm
