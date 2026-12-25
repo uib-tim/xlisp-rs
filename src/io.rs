@@ -1338,7 +1338,7 @@ pub fn pclose(it: &mut Interp, args: &[Value]) -> LResult {
     let Stream::Pipe(mut p) = std::mem::replace(st, Stream::Closed) else {
         unreachable!()
     };
-    drop(p.child.stdin.take());
+    p.child.stdin = None; // close the pipe: the child sees end of input
     drop(p.input.take());
     match p.child.wait().map(|s| s.code().unwrap_or(-1)) {
         Ok(0) => Ok(it.s.t),

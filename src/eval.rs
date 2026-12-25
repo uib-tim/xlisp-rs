@@ -15,9 +15,16 @@ use crate::object::Slot;
 use crate::value::{Closure, KeyParam, LResult, Obj, Params, Unwind, Value, error, fail};
 
 /// Maximum EVAL nesting (C `EDEPTH`), reported as "evaluation stack overflow".
+#[cfg(not(target_family = "wasm"))]
 pub const MAX_DEPTH: usize = 120_000;
+/// In the browser (`playground/`) wasm frames live on the engine's native stack
+/// (under 1 MiB in a Chrome Worker), which no build flag can grow: stop before the
+/// engine does (measured: ~165 levels of a simple recursive DEFUN).
+#[cfg(target_family = "wasm")]
+pub const MAX_DEPTH: usize = 500;
 
 /// Stack of the interpreter thread: MAX_DEPTH must be reached before the OS stack runs out.
+#[cfg(not(target_family = "wasm"))]
 pub const STACK_SIZE: usize = 1024 * 1024 * 1024;
 
 impl Interp {

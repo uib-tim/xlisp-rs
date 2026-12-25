@@ -400,6 +400,7 @@ impl Graphics {
 /// The main thread: show the frames the interpreter sends until it ends.
 /// No window is opened until the first frame; one closed by the user comes
 /// back with the next.
+#[cfg_attr(target_family = "wasm", allow(dead_code))]
 pub fn window_loop(rx: Receiver<Frame>, keys: Sender<i64>) {
     /// Keys pressed in the window: typed characters, and the keys that are
     /// no characters with the codes GET-KEY gives for them on a terminal

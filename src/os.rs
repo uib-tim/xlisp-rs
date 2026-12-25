@@ -153,6 +153,12 @@ pub fn get_key(poll: &mut dyn FnMut() -> Option<i64>) -> Option<i64> {
     })
 }
 
+/// GET-KEY in the browser playground (wasm, `playground/`): no terminal to read keys from.
+#[cfg(not(any(unix, windows)))]
+pub fn get_key(_poll: &mut dyn FnMut() -> Option<i64>) -> Option<i64> {
+    None
+}
+
 /// Set by Ctrl+C (C `sigint_received`); the evaluator checks it at every safe point.
 pub static INTERRUPT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -194,3 +200,7 @@ pub fn catch_interrupt() {
     // SAFETY: the handler only stores to an atomic.
     unsafe { SetConsoleCtrlHandler(on_ctrl, 1) };
 }
+
+/// No Ctrl+C in the browser playground (wasm): its Stop button ends the Web Worker.
+#[cfg(not(any(unix, windows)))]
+pub fn catch_interrupt() {}

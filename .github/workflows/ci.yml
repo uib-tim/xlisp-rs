@@ -17,6 +17,9 @@ jobs:
       - run: rustup component add rustfmt clippy
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
+      # Browser playground build (playground/, pages.yml)
+      - run: rustup target add wasm32-wasip1
+      - run: cargo clippy --target wasm32-wasip1 -- -D warnings
 
   test:
     strategy:

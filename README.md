@@ -4,6 +4,8 @@ A Rust implementation of **XLISP-PLUS 3.05**, the Lisp interpreter by Tom Almy b
 
 Status: **usable**. It loads the original Lisp files in `req/lsp/` unchanged and passes the original regression suite (`req/lsp/verify/`, 584 tests in `verall.lsp`).
 
+**Try it in the browser:** [playground](https://uib-tim.github.io/xlisp-rs/playground/).
+
 Included: bignums, ratios and complex numbers, packages, multiple values, hash tables, structures, the object system, `FORMAT`, files and streams, the break loop and debugging hooks, `SAVE`/`RESTORE`, and the graphics of the Qt build (`xlispg`) in a window on every platform.
 
 ## Platforms
@@ -119,6 +121,7 @@ The tag must match the `Cargo.toml` version, or dist refuses to build. Installed
 ## Repository contents
 
 - `src/` — Rust sources
+- `playground/` — browser playground (the wasm build of `xlisp`)
 - `src_c/` — original XLISP-PLUS C sources (reference only)
 - `req/` — Lisp runtime files, examples and regression tests (`req/lsp/verify`)
 - `doc/` — XLISP-PLUS manual (`XLISPPLUS3.pdf`)
