@@ -19,7 +19,7 @@ and passes the original regression tests in `req/lsp/verify/`.
 | `doc/XLISPPLUS3.pdf` | User manual (language reference) | Source of truth for documented behaviour. |
 | `doc/Obsolete/xlispins.doc` | Internals description of the C interpreter | Read before designing eval/GC. |
 | `src/` | Rust code | Where all new work goes. |
-| `playground/` | Browser playground (`index.html`, `worker.js`): runs the wasm build of `xlisp` | Plain HTML/JS, no build step, no npm. `xlisp.wasm` is built, never committed. |
+| `playground/` | Browser playground (`index.html`, `worker.js`): runs the wasm build of `xlisp` | Plain HTML/JS, no build step, no npm. `xlisp.wasm` is built and the editor's syntax colours come from `vscode-xlisp/syntaxes/xlisp.tmLanguage.json`; both are copied in, never committed. |
 
 When C source and manual disagree, follow the C source (it is what the Lisp files and tests were run against) and add a comment.
 
@@ -80,6 +80,7 @@ Playground (wasm) build, served locally:
 rustup target add wasm32-wasip1
 cargo build --release --target wasm32-wasip1
 cp target/wasm32-wasip1/release/xlisp.wasm playground/
+cp vscode-xlisp/syntaxes/xlisp.tmLanguage.json playground/   # syntax colours
 python3 -m http.server -d playground      # http://localhost:8000
 ```
 

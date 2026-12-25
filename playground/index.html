@@ -23,6 +23,17 @@
         --ok: #16a34a;
         --warn: #d97706;
         --err-bg: #fdecec;
+        /* Syntax colours: VS Code Light+ / Dark+, as with vscode-xlisp */
+        --hl-comment: #008000;
+        --hl-string: #a31515;
+        --hl-escape: #ee0000;
+        --hl-format: #001080;
+        --hl-control: #af00db;
+        --hl-function: #795e26;
+        --hl-number: #098658;
+        --hl-constant: #0000ff;
+        --hl-keyword: #0070c1;
+        --hl-global: #001080;
         --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
         font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
       }
@@ -40,6 +51,16 @@
           --ok: #4ade80;
           --warn: #fbbf24;
           --err-bg: #3a1d22;
+          --hl-comment: #6a9955;
+          --hl-string: #ce9178;
+          --hl-escape: #d7ba7d;
+          --hl-format: #9cdcfe;
+          --hl-control: #c586c0;
+          --hl-function: #dcdcaa;
+          --hl-number: #b5cea8;
+          --hl-constant: #569cd6;
+          --hl-keyword: #4fc1ff;
+          --hl-global: #9cdcfe;
         }
       }
       * {
@@ -243,6 +264,41 @@
         white-space: pre-wrap;
         word-break: break-word;
       }
+      /* Editor: a transparent textarea over a highlighted copy of its text */
+      .editor {
+        position: relative;
+        flex: 1;
+        min-height: 0;
+      }
+      .editor > * {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+      }
+      #hl {
+        white-space: pre;
+        word-break: normal;
+        overflow: hidden;
+        pointer-events: none;
+      }
+      #src {
+        color: transparent;
+        caret-color: var(--text);
+      }
+      #src:not(.hl-on) {
+        color: inherit;
+      }
+      .c { color: var(--hl-comment); font-style: italic; }
+      .s { color: var(--hl-string); }
+      .e { color: var(--hl-escape); }
+      .p { color: var(--hl-format); }
+      .k { color: var(--hl-control); }
+      .f, .b { color: var(--hl-function); }
+      .n { color: var(--hl-number); }
+      .ch, .l { color: var(--hl-constant); }
+      .y { color: var(--hl-keyword); }
+      .g { color: var(--hl-global); }
       pre .dim {
         color: var(--muted);
       }
@@ -337,7 +393,10 @@
     <main>
       <section aria-label="Program">
         <div class="bar"><span class="title">Program</span><span class="hide-narrow">Tab indents · Ctrl+Enter runs</span></div>
-        <textarea id="src" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="Lisp program"></textarea>
+        <div class="editor">
+          <pre id="hl" aria-hidden="true"></pre>
+          <textarea id="src" wrap="off" spellcheck="false" data-gramm="false" data-enable-grammarly="false" autocapitalize="off" autocomplete="off" aria-label="Lisp program"></textarea>
+        </div>
       </section>
       <section aria-label="Output">
         <div class="bar">
@@ -421,6 +480,80 @@ p
 `,
       };
 
+      // Syntax colours from the VS Code extension's grammar
+      // (vscode-xlisp/syntaxes/xlisp.tmLanguage.json, copied here by pages.yml).
+      // Its rules become one regex, tried in the grammar's order; the
+      // begin/end rules (strings, #| |# comments) are written out here.
+      let HL = null;
+      let STR = null; // escapes and FORMAT directives inside a string
+      const esc = (s) => s.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
+      const span = (cls, s) => `<span class="${cls}">${esc(s)}</span>`;
+
+      async function loadGrammar() {
+        try {
+          const g = await (await fetch("xlisp.tmLanguage.json")).json();
+          // JS has no (?i:...) in every browser: the whole regex is /i instead.
+          const re = (name) => g.repository[name].match.replace(/\(\?i:/g, "(?:");
+          const rules = {
+            c: ";.*|#\\|[\\s\\S]*?(?:\\|#|$)",
+            s: '"(?:\\\\[\\s\\S]|[^"\\\\])*"?',
+            ch: re("character"),
+            d: re("definition"),
+            k: re("special-form"),
+            b: re("builtin"),
+            n: re("number"),
+            l: re("constant"),
+            y: re("keyword-symbol"),
+            g: re("global"),
+          };
+          HL = new RegExp(Object.entries(rules).map(([cls, r]) => `(?<${cls}>${r})`).join("|"), "gi");
+          const [e, p] = g.repository.string.patterns.map((r) => r.match);
+          STR = new RegExp(`(?<e>${e})|(?<p>${p})`, "g");
+          $("src").classList.add("hl-on");
+          paint();
+        } catch {
+          // No grammar (e.g. served without it): plain text.
+        }
+      }
+
+      // Text matched by re, as HTML: each match in a span named by its group.
+      function colour(text, re) {
+        let html = "";
+        let last = 0;
+        for (const m of text.matchAll(re)) {
+          const cls = Object.keys(m.groups).find((k) => m.groups[k] !== undefined);
+          html += esc(text.slice(last, m.index));
+          last = m.index + m[0].length;
+          if (cls === "d") {
+            const [, kw, sp, name] = m[0].match(/^(\S+)(\s+)([\s\S]*)$/);
+            html += span("k", kw) + sp + span("f", name);
+          } else if (cls === "s") {
+            html += `<span class="s">${colour(m[0], STR)}</span>`;
+          } else {
+            html += span(cls, m[0]);
+          }
+        }
+        return html + esc(text.slice(last));
+      }
+
+      function paint() {
+        if (!HL) return;
+        // The extra newline gives a trailing empty line its height.
+        $("hl").innerHTML = colour($("src").value, HL) + "\n";
+        syncScroll();
+      }
+      function syncScroll() {
+        $("hl").scrollTop = $("src").scrollTop;
+        $("hl").scrollLeft = $("src").scrollLeft;
+      }
+      function setSource(text) {
+        $("src").value = text;
+        paint();
+      }
+      $("src").addEventListener("input", paint);
+      $("src").addEventListener("scroll", syncScroll);
+      loadGrammar();
+
       let worker = null;
       let started = 0;
       let pending = ""; // output after the last newline
@@ -492,7 +625,7 @@ p
 
       for (const name of Object.keys(EXAMPLES)) $("examples").add(new Option(name, name));
       $("examples").onchange = (e) => {
-        $("src").value = EXAMPLES[e.target.value];
+        setSource(EXAMPLES[e.target.value]);
         e.target.selectedIndex = 0;
         $("src").focus();
       };
@@ -513,7 +646,7 @@ p
         const code = location.hash.match(/^#code=([\w-]+)$/)?.[1];
         if (!code) return false;
         try {
-          $("src").value = await unpack(code);
+          setSource(await unpack(code));
           return true;
         } catch {
           setStatus("error", "invalid shared link");
@@ -532,7 +665,7 @@ p
         setTimeout(() => ($("share-text").textContent = "Share"), 2000);
       };
       window.addEventListener("hashchange", loadFromUrl);
-      loadFromUrl().then((ok) => ok || ($("src").value = EXAMPLES["Factorial & bignums"]));
+      loadFromUrl().then((ok) => ok || setSource(EXAMPLES["Factorial & bignums"]));
 
       $("run").onclick = run;
       $("stop").onclick = () => stop("idle", "stopped");

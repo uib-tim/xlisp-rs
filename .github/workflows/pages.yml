@@ -28,6 +28,8 @@ jobs:
       - run: cargo build --release --target wasm32-wasip1
       # _site is written by Jekyll's container as root.
       - run: sudo cp target/wasm32-wasip1/release/xlisp.wasm _site/playground/
+      # Syntax colours: the grammar of the VS Code extension (excluded from the site).
+      - run: sudo cp vscode-xlisp/syntaxes/xlisp.tmLanguage.json _site/playground/
       - uses: actions/upload-pages-artifact@v3
 
   deploy:

@@ -4,3 +4,4 @@
 
 # Built by .github/workflows/pages.yml (see AGENTS.md)
 /playground/xlisp.wasm
+/playground/xlisp.tmLanguage.json
