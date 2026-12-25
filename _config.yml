@@ -3,7 +3,8 @@ title: xlisp-rs
 description: XLISP-PLUS ported to Rust
 theme: jekyll-theme-cayman
 
-# Only the README is published; the sources and Lisp files stay on GitHub.
+# Only the README and playground/ (plus xlisp.wasm, built by pages.yml) are
+# published; the sources and Lisp files stay on GitHub.
 exclude:
   - AGENTS.md
   - Cargo.toml

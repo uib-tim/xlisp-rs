@@ -1,10 +1,10 @@
 # xlisp-rs
 
+**▶ [Try it in the browser: XLISP-PLUS playground](https://uib-tim.github.io/xlisp-rs/playground/)**
+
 A Rust implementation of **XLISP-PLUS 3.05**, the Lisp interpreter by Tom Almy based on David Betz's XLISP 2.1.
 
 Status: **usable**. It loads the original Lisp files in `req/lsp/` unchanged and passes the original regression suite (`req/lsp/verify/`, 584 tests in `verall.lsp`).
-
-**Try it in the browser:** [playground](https://uib-tim.github.io/xlisp-rs/playground/).
 
 Included: bignums, ratios and complex numbers, packages, multiple values, hash tables, structures, the object system, `FORMAT`, files and streams, the break loop and debugging hooks, `SAVE`/`RESTORE`, and the graphics of the Qt build (`xlispg`) in a window on every platform.
 
