@@ -2,6 +2,6 @@
 
 .DS_Store
 
-# Built by .github/workflows/pages.yml (see AGENTS.md)
+# Built by .github/workflows/pages.yml
 /playground/xlisp.wasm
 /playground/xlisp.tmLanguage.json

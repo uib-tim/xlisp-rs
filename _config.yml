@@ -6,7 +6,6 @@ description: XLISP-PLUS ported to Rust
 # Only the README and playground/ (plus xlisp.wasm, built by pages.yml) are
 # published; the sources and Lisp files stay on GitHub.
 exclude:
-  - AGENTS.md
   - Cargo.toml
   - Cargo.lock
   - dist-workspace.toml

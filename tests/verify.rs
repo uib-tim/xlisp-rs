@@ -2,7 +2,7 @@
 //!
 //! Each test starts `xlisp` with `XLPATH=req/lsp:req/lsp/verify` (so `init.lsp` is loaded),
 //! feeds `(load "<file>")` on stdin and checks the output. Remove `#[ignore]`
-//! from a test once its milestone (see AGENTS.md) makes it pass.
+//! from a test once it passes.
 //! Run the pending ones with `cargo test --test verify -- --ignored`.
 
 use std::io::Write;
@@ -84,7 +84,7 @@ macro_rules! verify_tests {
     };
 }
 
-// Grouped by the milestone in AGENTS.md that should make them pass.
+// Grouped by development milestone.
 verify_tests! {
     verbind => "verbind.lsp",       // 4
     verseq => "verseq.lsp",         // 4

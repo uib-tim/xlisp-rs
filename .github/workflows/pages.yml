@@ -1,7 +1,7 @@
 name: Pages
 
 # The site: README.md as the home page (Jekyll, _config.yml) and the browser
-# playground in playground/, with xlisp.wasm built here (see AGENTS.md).
+# playground in playground/, with xlisp.wasm built here.
 # Repository settings: Pages > Source must be "GitHub Actions".
 on:
   push:
