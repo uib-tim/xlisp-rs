@@ -1,7 +1,7 @@
 # GitHub Pages (Jekyll): README.md is the home page, https://uib-tim.github.io/xlisp-rs/
 title: xlisp-rs
 description: XLISP-PLUS ported to Rust
-theme: jekyll-theme-cayman
+# Look: _layouts/default.html (no theme).
 
 # Only the README and playground/ (plus xlisp.wasm, built by pages.yml) are
 # published; the sources and Lisp files stay on GitHub.
