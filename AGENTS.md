@@ -147,7 +147,7 @@ Work in this order; each milestone ends with tests passing.
      the program text is stdin (like `xlisp < file`), stdout/stderr go to the output pane, no files (no preopened dirs: OPEN fails, LOAD uses the embedded `req/lsp`).
    - It runs in a Web Worker; Stop is `worker.terminate()` (there is no Ctrl+C).
    - Recursion: wasm frames use the browser's native stack (~1 MiB in V8, no flag can grow it), so wasm has its own `eval::MAX_DEPTH` (~150 levels of Lisp recursion), calibrated in a Chrome Worker (half the stack of Node) so the Lisp error comes before the engine's; recursion outside EVAL (printing a list nested thousands deep) can still hit the engine's limit, which `worker.js` reports as "browser stack overflow". The shadow stack is set in `.cargo/config.toml`.
-   - Deploy: `.github/workflows/pages.yml` builds the Jekyll site (README) plus `xlisp.wasm` (Pages source: "GitHub Actions"). CI lints the wasm build with clippy.
+   - Deploy: `.github/workflows/pages.yml` builds the Jekyll site (README, with our own `_layouts/default.html`, no theme, same look as the playground) plus `xlisp.wasm` (Pages source: "GitHub Actions"). CI lints the wasm build with clippy.
    - Phase 1 (done): editor + Run/Stop + output. Phase 2: an interactive REPL (xterm.js; blocking stdin needs `SharedArrayBuffer`, hence COOP/COEP headers, which GitHub Pages lacks: `coi-serviceworker`), and graphics drawn on a `<canvas>` from the `graphics.rs` pixel buffer.
 
 ## Licence
