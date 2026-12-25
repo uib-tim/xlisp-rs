@@ -1,6 +1,6 @@
 [package]
 name = "xlisp"
-version = "4.0.4"
+version = "4.1.0"
 edition = "2024"
 description = "XLISP-PLUS Lisp interpreter, ported to Rust"
 repository = "https://github.com/uib-tim/xlisp-rs"
